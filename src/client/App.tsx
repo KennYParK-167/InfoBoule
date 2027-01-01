@@ -1,84 +1,108 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { BrowserRouter, Route, Routes, useLocation } from "react-router";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { AuthProvider } from "./auth";
+import { ToastProvider } from "./lib/toast";
+import { AppShell } from "./components/AppShell";
+import { HomePage } from "./pages/HomePage";
+import { TechnologiesPage } from "./pages/TechnologiesPage";
+import { TechnologyPage } from "./pages/TechnologyPage";
+import { DocsLayout } from "./pages/DocsLayout";
+import { DocOverviewPage } from "./pages/DocOverviewPage";
+import { PageReader } from "./pages/PageReader";
+import { ArticlesPage } from "./pages/ArticlesPage";
+import { ArticleReader } from "./pages/ArticleReader";
+import { SearchPage } from "./pages/SearchPage";
+import { LoginPage } from "./pages/LoginPage";
+import { RegisterPage } from "./pages/RegisterPage";
+import { RecoveryPage } from "./pages/RecoveryPage";
+import { AccountPage } from "./pages/AccountPage";
+import { PremiumPage } from "./pages/PremiumPage";
+import { ProfilePage } from "./pages/ProfilePage";
+import { NotFoundPage } from "./pages/NotFoundPage";
+import { AdminLayout } from "./admin/AdminLayout";
+import { AdminDashboard } from "./admin/AdminDashboard";
+import { AdminUsers } from "./admin/AdminUsers";
+import { AdminUserDetail } from "./admin/AdminUserDetail";
+import { AdminTechnologies } from "./admin/AdminTechnologies";
+import { AdminDocumentation } from "./admin/AdminDocumentation";
+import { AdminPageEditor } from "./admin/AdminPageEditor";
+import { AdminArticles } from "./admin/AdminArticles";
+import { AdminArticleEditor } from "./admin/AdminArticleEditor";
+import { AdminTaxonomies } from "./admin/AdminTaxonomies";
+import { AdminMedia } from "./admin/AdminMedia";
+import { AdminComments } from "./admin/AdminComments";
+import { AdminPremium } from "./admin/AdminPremium";
+import { AdminAudit } from "./admin/AdminAudit";
+import { AdminSettings } from "./admin/AdminSettings";
 
-type Theme = "light" | "dark";
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 20_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
-interface Health {
-  ok: boolean;
-  db: boolean;
-  env: string;
-  time: string | null;
-}
-
-function readTheme(): Theme {
-  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [pathname]);
+  return null;
 }
 
 export function App() {
-  const [theme, setTheme] = useState<Theme>(readTheme);
-  const [health, setHealth] = useState<Health | "loading" | "error">("loading");
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem("ib-theme", theme);
-    } catch {
-      // Stockage indisponible (navigation privée stricte) : le thème reste appliqué pour la session.
-    }
-  }, [theme]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/health")
-      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
-      .then((data: Health) => {
-        if (!cancelled) setHealth(data);
-      })
-      .catch(() => {
-        if (!cancelled) setHealth("error");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   return (
-    <div className="shell">
-      <header className="topbar">
-        <span className="brand">
-          <span aria-hidden="true" className="brand-mark">
-            {"{ }"}
-          </span>
-          Infoboule
-        </span>
-        <button
-          type="button"
-          className="button"
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          aria-label={theme === "dark" ? "Activer le thème clair" : "Activer le thème sombre"}
-        >
-          {theme === "dark" ? "Thème clair" : "Thème sombre"}
-        </button>
-      </header>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <ToastProvider>
+          <AuthProvider>
+            <ScrollToTop />
+            <Routes>
+              <Route element={<AppShell />}>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/technologies" element={<TechnologiesPage />} />
+                <Route path="/technologies/:slug" element={<TechnologyPage />} />
+                <Route path="/docs/:techSlug/:docSlug" element={<DocsLayout />}>
+                  <Route index element={<DocOverviewPage />} />
+                  <Route path=":chapterSlug/:pageSlug" element={<PageReader />} />
+                </Route>
+                <Route path="/articles" element={<ArticlesPage />} />
+                <Route path="/articles/:slug" element={<ArticleReader />} />
+                <Route path="/recherche" element={<SearchPage />} />
+                <Route path="/connexion" element={<LoginPage />} />
+                <Route path="/inscription" element={<RegisterPage />} />
+                <Route path="/recuperation" element={<RecoveryPage />} />
+                <Route path="/compte" element={<AccountPage />} />
+                <Route path="/premium" element={<PremiumPage />} />
+                <Route path="/@:username" element={<ProfilePage />} />
 
-      <main className="content">
-        <h1>Infoboule</h1>
-        <p className="lead">Documentation technique et articles pratiques pour développeurs.</p>
-        <p className="muted">
-          Module 0 — socle technique en cours de mise en place. L’interface complète arrive au module 3.
-        </p>
+                <Route path="/admin" element={<AdminLayout />}>
+                  <Route index element={<AdminDashboard />} />
+                  <Route path="utilisateurs" element={<AdminUsers />} />
+                  <Route path="utilisateurs/:id" element={<AdminUserDetail />} />
+                  <Route path="technologies" element={<AdminTechnologies />} />
+                  <Route path="documentations/:id" element={<AdminDocumentation />} />
+                  <Route path="pages/:id" element={<AdminPageEditor />} />
+                  <Route path="articles" element={<AdminArticles />} />
+                  <Route path="articles/:id" element={<AdminArticleEditor />} />
+                  <Route path="taxonomies" element={<AdminTaxonomies />} />
+                  <Route path="medias" element={<AdminMedia />} />
+                  <Route path="commentaires" element={<AdminComments />} />
+                  <Route path="premium" element={<AdminPremium />} />
+                  <Route path="audit" element={<AdminAudit />} />
+                  <Route path="parametres" element={<AdminSettings />} />
+                </Route>
 
-        <section aria-labelledby="status-title" className="status">
-          <h2 id="status-title">État du service</h2>
-          <p>
-            {health === "loading" && "Vérification en cours…"}
-            {health === "error" && "API injoignable."}
-            {typeof health === "object" &&
-              (health.db
-                ? `API et base de données opérationnelles (${health.env}).`
-                : "API disponible, base de données injoignable.")}
-          </p>
-        </section>
-      </main>
-    </div>
+                <Route path="*" element={<NotFoundPage />} />
+              </Route>
+            </Routes>
+          </AuthProvider>
+        </ToastProvider>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }

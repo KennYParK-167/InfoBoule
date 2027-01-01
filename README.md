@@ -96,32 +96,47 @@ npm run deploy
 
 ## État d'avancement
 
-### Module 0 — Socle et preuves (terminé côté local, déploiement en attente)
+### V1 — développée localement (à committer, pousser et déployer)
 
-- [x] Dépôt initialisé : TypeScript strict (projets client / worker / node), Vite, Wrangler.
-- [x] Worker Hono avec `/api/health` et service des assets statiques (repli SPA).
-- [x] Accès Supabase via le pooler (mode session) validé avec `pg` sous workerd
-      (`/api/health` retourne `{"ok":true,"db":true}`).
-- [x] Argon2id (m=19456 Kio, t=2, p=1) mesuré dans workerd : ~90–115 ms pour un
-      hachage ou une vérification (hash PHC `$argon2id$v=19$m=19456,t=2,p=1$…`).
-- [x] JPEG : inspection binaire (signature + dimensions SOF) et réencodage WASM
-      (`@jsquash/jpeg`) validés dans workerd (~30 ms pour 320×240 en régime chaud).
-- [x] Base de données : 8 migrations appliquées (23 tables, 78 index, 4 fonctions,
-      RLS sur toutes les tables, aucun privilège pour `anon`/`authenticated`).
-      Vérifié avec les advisors de sécurité Supabase : aucun avertissement.
-- [x] Tests : 7 tests Vitest dans workerd (Argon2id, JPEG, santé API réelle) au vert.
-- [x] Déploiement Cloudflare effectué sur `https://infoboule.app-on.workers.dev`
-      (Worker `infoboule`, Hyperdrive `infoboule-db` → pooler Supabase session).
-      `/api/health` en production : `{"ok":true,"db":true,"env":"production"}`.
-- [x] Secrets posés : `TOTP_ENCRYPTION_KEY`, `IP_HASH_KEY`, `CODE_HMAC_KEY`.
-      `SUPABASE_SECRET_KEY` sera ajouté avant le module médias/avatars.
+- [x] **Base** : 9 migrations appliquées (23 tables, RLS, rôle `infoboule_app`),
+      buckets Storage `avatars` (public) et `media` (privé).
+- [x] **Authentification** : inscription/connexion par pseudonyme (sans e-mail ni
+      téléphone), âge ≥ 14 vérifié serveur, nom affiché unique insensible à la casse,
+      Argon2id, session unique active, cookies HttpOnly/Secure/SameSite, CSRF,
+      limitation de débit, journal d'audit, réauthentification pour les opérations
+      sensibles, codes de récupération à usage unique hachés, TOTP 2FA (obligatoire
+      pour les administrateurs, facultative pour les membres) + codes de secours.
+- [x] **Contenus** : technologies → documentations → chapitres → pages, articles,
+      catégories et tags, statuts brouillon/publié/archivé, accès Public / Membre /
+      Premium contrôlé côté serveur, rendu Markdown sécurisé (HTML brut échappé,
+      coloration syntaxique, sommaire, liens externes sûrs).
+- [x] **Éditeur d'administration** : technologies, documentations, chapitres, pages,
+      articles, taxonomies, médiathèque (bucket privé servi par le Worker), aperçu
+      Markdown rendu côté serveur, insertion de médias.
+- [x] **Communauté** : commentaires (réponses, likes, édition, suppression, mode
+      anonyme), signalements et modération.
+- [x] **Premium** : codes 60 jours / 365 jours générés par lots, stockés hachés
+      (HMAC), à usage unique, limite d'activation 90 jours, révocables avant
+      activation, cumul des durées, historique des activations.
+- [x] **Espace personnel** : profil (nom affiché, sexe, bio, statut, visibilité),
+      avatar JPG/JPEG ≤ 1 Mo vérifié sur le contenu binaire et réencodé, mot de
+      passe, 2FA, codes de récupération, session.
+- [x] **Administration** : tableau de bord, utilisateurs (rôle, suspension,
+      révocation de session/2FA), modération, codes Premium, journal d'audit,
+      paramètres du site.
+- [x] **Recherche & SEO** : recherche plein texte française filtrée par droits,
+      balises meta/canonical/OG/Twitter/JSON-LD injectées côté serveur, `sitemap.xml`
+      et `robots.txt` dynamiques.
+- [x] **Interface** : SPA React 19, thème clair/sombre manuel persistant, barre
+      latérale redimensionnable et persistante, responsive, accessibilité
+      (lien d'évitement, focus visible, libellés, contrastes AA), tableau de bord
+      d'accueil développeur.
+- [x] **Tests d'intégration** : 10 scénarios de bout en bout contre la base réelle
+      Supabase au vert (`tests/integration/v1.test.ts`).
+- [x] **Vérifications locales** : `npm run typecheck` et `npm run build` sans erreur.
+- [ ] `SUPABASE_SECRET_KEY` à poser en local (`.dev.vars`) et en production
+      (`wrangler secret put SUPABASE_SECRET_KEY`) pour activer avatars et médias.
 - [ ] Plan Workers Paid à confirmer (l'Argon2id dépasse le CPU de 10 ms du plan Free).
-
-### Modules suivants
-
-1. Migrations (faites) — 2. Auth et sécurité — 3. Interface et navigation —
-4. Lecture des contenus — 5. Administration et éditeur — 6. Recherche et SEO —
-7. Communauté — 8. Premium — 9. Espace personnel et administration —
-10. Accueil, finitions, audits, déploiement final.
+- [ ] Commit, push et déploiement final à faire par le mainteneur.
 
 V2 et V3 ne seront pas entamées sans « GO V2 » / « GO V3 » explicite.

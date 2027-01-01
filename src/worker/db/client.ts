@@ -27,7 +27,7 @@ export async function withDb<T>(env: Env, fn: (client: Client) => Promise<T>): P
  * sans écouteur, l'événement `error` devient une rejection non gérée.
  * On installe donc un écouteur inerte sur le flux avant de fermer.
  */
-async function closeQuietly(client: Client): Promise<void> {
+export async function closeQuietly(client: Client): Promise<void> {
   try {
     const stream = (
       client as unknown as {
@@ -42,6 +42,21 @@ async function closeQuietly(client: Client): Promise<void> {
   await client.end().catch(() => {
     // Fermeture best-effort : on ne masque pas l'erreur métier éventuelle.
   });
+}
+
+/** Exécute `fn` dans une transaction (BEGIN / COMMIT / ROLLBACK). */
+export async function withTransaction<T>(client: Client, fn: () => Promise<T>): Promise<T> {
+  await client.query("BEGIN");
+  try {
+    const result = await fn();
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {
+      // La transaction est peut-être déjà annulée : on conserve l'erreur d'origine.
+    });
+    throw error;
+  }
 }
 
 /** Raccourci pour une requête unique. */

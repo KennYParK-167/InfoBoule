@@ -1,13 +1,30 @@
 import { Hono } from "hono";
-import type { Env } from "./env";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type { AppEnv } from "./types";
 import { withDb } from "./db/client";
+import { applySecurityHeaders } from "./lib/headers";
+import { ApiError } from "./lib/errors";
 import { hashPassword, verifyPassword } from "./lib/password";
 import { createBenchmarkJpeg, inspectJpeg, reencodeJpeg } from "./lib/jpeg";
+import { csrfProtection, requestContext } from "./middleware";
+import { authRoutes } from "./routes/auth";
+import { contentRoutes } from "./routes/content";
+import { profileRoutes } from "./routes/profile";
+import { communityRoutes, adminCommunityRoutes } from "./routes/community";
+import { adminPremiumRoutes, premiumRoutes } from "./routes/premium";
+import { adminRoutes } from "./routes/admin";
+import { adminContentRoutes } from "./routes/admin-content";
 
 export function createApp() {
-  const app = new Hono<{ Bindings: Env }>();
+  const app = new Hono<AppEnv>();
 
-  // --- Santé -------------------------------------------------------------
+  // En-têtes de sécurité sur toutes les réponses API.
+  app.use("/api/*", async (c, next) => {
+    await next();
+    if (c.res) applySecurityHeaders(c.res.headers, c.env);
+  });
+
+  // --- Santé (avant le middleware de connexion : doit répondre même si la base est KO)
   app.get("/api/health", async (c) => {
     try {
       const { rows } = await withDb(c.env, (client) =>
@@ -75,14 +92,34 @@ export function createApp() {
     });
   });
 
-  app.notFound((c) => c.json({ error: "not_found" }, 404));
+  // --- API applicative ----------------------------------------------------
+  app.use("/api/*", csrfProtection);
+  app.use("/api/*", requestContext);
+
+  app.route("/api/auth", authRoutes);
+  app.route("/api", contentRoutes);
+  app.route("/api", profileRoutes);
+  app.route("/api", communityRoutes);
+  app.route("/api/premium", premiumRoutes);
+  app.route("/api/admin", adminRoutes);
+  app.route("/api/admin", adminContentRoutes);
+  app.route("/api/admin", adminCommunityRoutes);
+  app.route("/api/admin", adminPremiumRoutes);
+
+  app.notFound((c) => c.json({ error: "not_found", message: "Ressource introuvable." }, 404));
 
   app.onError((error, c) => {
+    if (error instanceof ApiError) {
+      return c.json(
+        { error: error.code, message: error.message, details: error.details },
+        error.status as ContentfulStatusCode,
+      );
+    }
     console.error("unhandled_error", error);
     if (c.env.APP_ENV === "development") {
       return c.json({ error: "internal_error", detail: String(error) }, 500);
     }
-    return c.json({ error: "internal_error" }, 500);
+    return c.json({ error: "internal_error", message: "Erreur interne du serveur." }, 500);
   });
 
   return app;

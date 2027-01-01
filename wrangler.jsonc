@@ -11,9 +11,23 @@
     "directory": "./dist/client",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // Seules les routes API passent par le Worker pour l'instant.
-    // Les routes SEO (injection des balises meta) seront ajoutées au module 6.
-    "run_worker_first": ["/api/*"]
+    // Routes traitées d'abord par le Worker : API, sitemap/robots et pages
+    // publiques dont les balises SEO sont injectées côté serveur.
+    "run_worker_first": [
+      "/api/*",
+      "/sitemap.xml",
+      "/robots.txt",
+      "/",
+      "/docs/*",
+      "/articles/*",
+      "/technologies/*",
+      "/@*"
+    ]
+  },
+  "workers_dev": true,
+  "triggers": {
+    // Entretien quotidien : purge audit (180 j), expiration des codes et sessions.
+    "crons": ["15 3 * * *"]
   },
   "hyperdrive": [
     {
