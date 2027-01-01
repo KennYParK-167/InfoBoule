@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "infoboule",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Seules les routes API passent par le Worker pour l'instant.
+    // Les routes SEO (injection des balises meta) seront ajoutées au module 6.
+    "run_worker_first": ["/api/*"]
+  },
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      // Remplacé par l'identifiant réel créé avec `wrangler hyperdrive create` avant déploiement.
+      // En développement local, `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`
+      // (dans .dev.vars) est utilisé à la place.
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "vars": {
+    "APP_ENV": "production",
+    "APP_URL": "https://infoboule.app-on.workers.dev",
+    "TOTP_ISSUER": "Infoboule"
+  }
+}

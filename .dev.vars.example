@@ -1,0 +1,17 @@
+# Copier ce fichier en `.dev.vars` (ignoré par Git) et renseigner les valeurs locales.
+# Ne jamais committer `.dev.vars`.
+
+# Environnement courant (development | production)
+APP_ENV=development
+APP_URL=http://localhost:8787
+
+# Chaîne de connexion PostgreSQL utilisée par `wrangler dev` à la place de Hyperdrive.
+# Rôle applicatif à privilèges limités via le pooler Supabase (session mode, port 5432).
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://infoboule_app.<project-ref>:<password>@aws-1-<region>.pooler.supabase.com:5432/postgres?sslmode=require
+
+# Secrets applicatifs (générés localement, valeurs de production injectées via `wrangler secret put`).
+# TOTP_ENCRYPTION_KEY=<32 octets en base64>
+# IP_HASH_KEY=<32 octets en base64>
+# CODE_HMAC_KEY=<32 octets en base64>
+# SUPABASE_URL=https://<project-ref>.supabase.co
+# SUPABASE_SECRET_KEY=<clé serveur Storage>
