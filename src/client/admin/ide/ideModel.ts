@@ -89,6 +89,10 @@ export interface IdeRecovery {
   backupAt: number;
 }
 
+export interface IdeConflict {
+  serverUpdatedAt: string | null;
+}
+
 export interface IdeTab {
   key: string;
   kind: IdeKind;
@@ -98,8 +102,10 @@ export interface IdeTab {
   saved: IdeData;
   loading: boolean;
   error: string | null;
-  saveState: "idle" | "saving" | "saved" | "error";
+  saveState: "idle" | "saving" | "saved" | "error" | "conflict";
   saveError: string | null;
+  saveErrorCode?: string | null;
+  conflict?: IdeConflict | null;
   savedAt: number | null;
   recovery: IdeRecovery | null;
 }
@@ -313,8 +319,17 @@ const AUTO_FIELDS: Record<IdeKind, AutoFieldSpec[]> = {
   ],
 };
 
+export interface SavePayloadOptions {
+  /** Ignore le contrôle de version serveur (résolution explicite d'un conflit). */
+  force?: boolean;
+}
+
 /** Champs enregistrés automatiquement (sans changement de statut ni de métadonnées sensibles). */
-export function buildAutoPayload(kind: IdeKind, data: IdeData): AutoPayload {
+export function buildAutoPayload(
+  kind: IdeKind,
+  data: IdeData,
+  options?: SavePayloadOptions,
+): AutoPayload {
   if (kind === "page" || kind === "article" || kind === "chapter" || kind === "documentation") {
     const d = data as { title: string; slug: string };
     if (!d.title.trim() || d.title.trim().length > 160) return { valid: false, body: {} };
@@ -348,7 +363,11 @@ export function buildAutoPayload(kind: IdeKind, data: IdeData): AutoPayload {
             : raw.trim();
     }
   }
-  if (kind === "page" || kind === "article") body.autosave = true;
+  if (kind === "page" || kind === "article") {
+    body.autosave = true;
+    const updatedAt = (data as { updatedAt?: string }).updatedAt;
+    if (!options?.force && updatedAt) body.expectedUpdatedAt = updatedAt;
+  }
   return { valid: true, body };
 }
 
@@ -373,6 +392,7 @@ export function applyAutoPayload(kind: IdeKind, saved: IdeData, body: Record<str
 export function autoBodyForCompare(body: Record<string, unknown>): string {
   const copy = { ...body };
   delete copy.autosave;
+  delete copy.expectedUpdatedAt;
   return JSON.stringify(copy);
 }
 

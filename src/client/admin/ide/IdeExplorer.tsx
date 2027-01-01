@@ -1,4 +1,8 @@
-import type { MouseEvent as ReactMouseEvent } from "react";
+import {
+  useMemo,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import type { IdeTreePayload } from "@shared/types";
 import {
   ArrowDownIcon,
@@ -18,6 +22,7 @@ import {
 } from "../../components/icons";
 import {
   filterTree,
+  reorderedIds,
   tabKey,
   type IdeKind,
   type FlatIdeItem,
@@ -48,16 +53,6 @@ interface IdeExplorerProps {
   onRetry: () => void;
   onOpenMedia: () => void;
   onQuickOpen: () => void;
-}
-
-function reorderItems(ids: string[], id: string, direction: -1 | 1): string[] | null {
-  const index = ids.indexOf(id);
-  if (index < 0) return null;
-  const target = index + direction;
-  if (target < 0 || target >= ids.length) return null;
-  const next = [...ids];
-  [next[index], next[target]] = [next[target]!, next[index]!];
-  return next;
 }
 
 function RowActions({
@@ -193,8 +188,51 @@ export function IdeExplorer({
   onQuickOpen,
 }: IdeExplorerProps) {
   const searching = query.trim().length > 0;
-  const filtered = tree ? (searching ? filterTree(tree, query) : { technologies: tree.technologies, articles: tree.articles }) : null;
+  const filtered = useMemo(
+    () =>
+      tree
+        ? searching
+          ? filterTree(tree, query)
+          : { technologies: tree.technologies, articles: tree.articles }
+        : null,
+    [tree, query, searching],
+  );
   const isExpanded = (key: string) => searching || expanded.has(key);
+  const rowKeyDown = (kind: IdeKind, id: string) => (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    const key = tabKey(kind, id);
+    const expandable = kind !== "page" && kind !== "article";
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onOpen(kind, id);
+      return;
+    }
+    if (event.key === "F2") {
+      event.preventDefault();
+      onRename(kind, id);
+      return;
+    }
+    if (event.key === "ArrowRight" && expandable) {
+      event.preventDefault();
+      if (!isExpanded(key)) onToggleExpanded(key);
+      return;
+    }
+    if (event.key === "ArrowLeft" && expandable) {
+      event.preventDefault();
+      if (isExpanded(key) && !searching) onToggleExpanded(key);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const container = event.currentTarget.closest(".ide-explorer-scroll");
+      if (!container) return;
+      const rows = Array.from(container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+      const index = rows.indexOf(event.currentTarget);
+      if (index < 0) return;
+      event.preventDefault();
+      const next = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
+      next?.focus();
+    }
+  };
 
   const renderOrderButtons = (
     kind: "documentation" | "chapter" | "page",
@@ -213,7 +251,7 @@ export function IdeExplorer({
           disabled={index <= 0}
           onClick={(event) => {
             event.stopPropagation();
-            const next = reorderItems(ids, id, -1);
+            const next = reorderedIds(ids, id, -1);
             if (next) onReorder(kind, parentId, next);
           }}
         >
@@ -227,7 +265,7 @@ export function IdeExplorer({
           disabled={index === ids.length - 1}
           onClick={(event) => {
             event.stopPropagation();
-            const next = reorderItems(ids, id, 1);
+            const next = reorderedIds(ids, id, 1);
             if (next) onReorder(kind, parentId, next);
           }}
         >
@@ -325,15 +363,20 @@ export function IdeExplorer({
                 {searching ? "Aucune correspondance." : "Aucune technologie pour le moment."}
               </p>
             )}
+            <div role="tree" aria-label="Technologies et documentations">
             {filtered.technologies.map((tech) => {
               const techKey = tabKey("technology", tech.id);
               const techOpen = isExpanded(techKey);
               const docIds = tech.documentations.map((doc) => doc.id);
               return (
-                <div key={tech.id} className="ide-tree-group">
+                <div key={tech.id} className="ide-tree-group" role="none">
                   <div
                     className={`ide-tree-row depth-0${selected?.kind === "technology" && selected.id === tech.id ? " is-selected" : ""}`}
+                    role="treeitem"
+                    aria-selected={selected?.kind === "technology" && selected.id === tech.id}
+                    tabIndex={0}
                     onClick={() => onOpen("technology", tech.id)}
+                    onKeyDown={rowKeyDown("technology", tech.id)}
                   >
                     <button
                       type="button"
@@ -363,7 +406,7 @@ export function IdeExplorer({
                     />
                   </div>
                   {techOpen && (
-                    <div className="ide-tree-children">
+                    <div className="ide-tree-children" role="group">
                       {tech.documentations.length === 0 && (
                         <p className="ide-tree-empty depth-1">Aucune documentation</p>
                       )}
@@ -372,10 +415,14 @@ export function IdeExplorer({
                         const docOpen = isExpanded(docKey);
                         const chapterIds = doc.chapters.map((chapter) => chapter.id);
                         return (
-                          <div key={doc.id}>
+                          <div key={doc.id} role="group">
                             <div
                               className={`ide-tree-row depth-1${selected?.kind === "documentation" && selected.id === doc.id ? " is-selected" : ""}`}
+                              role="treeitem"
+                              aria-selected={selected?.kind === "documentation" && selected.id === doc.id}
+                              tabIndex={0}
                               onClick={() => onOpen("documentation", doc.id)}
+                              onKeyDown={rowKeyDown("documentation", doc.id)}
                             >
                               <button
                                 type="button"
@@ -413,7 +460,7 @@ export function IdeExplorer({
                               />
                             </div>
                             {docOpen && (
-                              <div className="ide-tree-children">
+                              <div className="ide-tree-children" role="group">
                                 {doc.chapters.length === 0 && (
                                   <p className="ide-tree-empty depth-2">Aucun chapitre</p>
                                 )}
@@ -422,10 +469,14 @@ export function IdeExplorer({
                                   const chapterOpen = isExpanded(chapterKey);
                                   const pageIds = chapter.pages.map((page) => page.id);
                                   return (
-                                    <div key={chapter.id}>
+                                    <div key={chapter.id} role="group">
                                       <div
                                         className={`ide-tree-row depth-2${selected?.kind === "chapter" && selected.id === chapter.id ? " is-selected" : ""}`}
+                                        role="treeitem"
+                                        aria-selected={selected?.kind === "chapter" && selected.id === chapter.id}
+                                        tabIndex={0}
                                         onClick={() => onOpen("chapter", chapter.id)}
+                                        onKeyDown={rowKeyDown("chapter", chapter.id)}
                                       >
                                         <button
                                           type="button"
@@ -458,7 +509,7 @@ export function IdeExplorer({
                                         />
                                       </div>
                                       {chapterOpen && (
-                                        <div className="ide-tree-children">
+                                        <div className="ide-tree-children" role="group">
                                           {chapter.pages.length === 0 && (
                                             <p className="ide-tree-empty depth-3">Aucune page</p>
                                           )}
@@ -466,7 +517,11 @@ export function IdeExplorer({
                                             <div
                                               key={page.id}
                                               className={`ide-tree-row depth-3${selected?.kind === "page" && selected.id === page.id ? " is-selected" : ""}`}
+                                              role="treeitem"
+                                              aria-selected={selected?.kind === "page" && selected.id === page.id}
+                                              tabIndex={0}
                                               onClick={() => onOpen("page", page.id)}
+                                              onKeyDown={rowKeyDown("page", page.id)}
                                             >
                                               <FileTextIcon width={14} height={14} className="ide-node-icon" />
                                               <span className="ide-node-label" title={`${page.title} (${page.slug})`}>
@@ -506,6 +561,7 @@ export function IdeExplorer({
                 </div>
               );
             })}
+            </div>
 
             <div className="ide-tree-section-label">
               <span>Articles</span>
@@ -524,11 +580,16 @@ export function IdeExplorer({
                 {searching ? "Aucun article correspondant." : "Aucun article pour le moment."}
               </p>
             )}
+            <div role="tree" aria-label="Articles">
             {filtered.articles.map((article) => (
               <div
                 key={article.id}
                 className={`ide-tree-row depth-0${selected?.kind === "article" && selected.id === article.id ? " is-selected" : ""}`}
+                role="treeitem"
+                aria-selected={selected?.kind === "article" && selected.id === article.id}
+                tabIndex={0}
                 onClick={() => onOpen("article", article.id)}
+                onKeyDown={rowKeyDown("article", article.id)}
               >
                 <FileTextIcon width={14} height={14} className="ide-node-icon" />
                 <span className="ide-node-label" title={`${article.title} (${article.slug})`}>
@@ -550,6 +611,7 @@ export function IdeExplorer({
                 />
               </div>
             ))}
+            </div>
           </>
         )}
         {tree && (

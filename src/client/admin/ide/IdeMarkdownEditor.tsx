@@ -43,6 +43,7 @@ export function IdeMarkdownEditor({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const requestId = useRef(0);
+  const lastPreviewedMarkdown = useRef<string | null>(null);
 
   const changeMode = (next: ViewMode) => {
     setMode(next);
@@ -52,27 +53,40 @@ export function IdeMarkdownEditor({
   const debouncedValue = useDebouncedValue(value, 450);
   useEffect(() => {
     if (mode === "source") return;
+    // Évite un nouvel appel serveur lorsque le même contenu est simplement
+    // réaffiché (bascule partagé ↔ aperçu).
+    if (lastPreviewedMarkdown.current === debouncedValue) {
+      setPreviewLoading(false);
+      return;
+    }
     const current = ++requestId.current;
+    const controller = new AbortController();
     setPreviewLoading(true);
     setPreviewError(null);
     const timer = window.setTimeout(() => {
       apiPost<{ html: string; toc: Array<{ id: string; text: string; level: number }> }>(
         "/admin/markdown/preview",
         { markdown: debouncedValue },
+        { signal: controller.signal },
       )
         .then((response) => {
           if (current !== requestId.current) return;
+          lastPreviewedMarkdown.current = debouncedValue;
           setPreview(response);
         })
         .catch((err) => {
           if (current !== requestId.current) return;
+          if ((err as { name?: string } | null)?.name === "AbortError") return;
           setPreviewError(errorMessage(err));
         })
         .finally(() => {
           if (current === requestId.current) setPreviewLoading(false);
         });
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [debouncedValue, mode]);
 
   const applyEdit = (transform: (selected: string) => { text: string; selectFrom?: number; selectTo?: number }) => {

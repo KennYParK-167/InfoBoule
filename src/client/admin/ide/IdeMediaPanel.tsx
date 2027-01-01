@@ -1,7 +1,8 @@
 import { useRef, useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AdminMediaItem, MediaUsageItem } from "@shared/types";
-import { ApiError, apiDelete, apiGet, apiPatch, apiUpload, errorMessage } from "../../lib/api";
+import { validateMediaFile } from "@shared/media";
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiUpload, errorMessage } from "../../lib/api";
 import { formatBytes, formatDateTime } from "../../lib/format";
 import { useToast } from "../../lib/toast";
 import { Modal } from "../../components/ui";
@@ -24,6 +25,8 @@ interface DuplicateDetails {
   mime: string | null;
   url: string | null;
 }
+
+const MEDIA_PAGE_SIZE = 50;
 
 function mediaMarkdown(media: { url: string; altText?: string | null; name?: string }): string {
   return `![${media.altText ?? media.name ?? ""}](${media.url})`;
@@ -51,15 +54,29 @@ export function IdeMediaPanel({
     details: DuplicateDetails;
     attempted: { name: string; altText: string; caption: string };
   } | null>(null);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
 
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: ["admin-media", "ide", q, unusedOnly],
-    queryFn: () =>
-      apiGet<{ media: AdminMediaItem[] }>("/admin/media", {
-        q,
-        unused: unusedOnly ? "1" : undefined,
-      }),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      apiGet<{ media: AdminMediaItem[]; total: number; limit: number; offset: number }>(
+        "/admin/media",
+        {
+          q,
+          unused: unusedOnly ? "1" : undefined,
+          limit: MEDIA_PAGE_SIZE,
+          offset: pageParam,
+        },
+      ),
+    getNextPageParam: (lastPage) => {
+      const next = lastPage.offset + lastPage.media.length;
+      return next < lastPage.total ? next : undefined;
+    },
   });
+
+  const mediaItems = query.data?.pages.flatMap((page) => page.media) ?? [];
+  const totalMedia = query.data?.pages[0]?.total ?? mediaItems.length;
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["admin-media"] });
@@ -71,6 +88,11 @@ export function IdeMediaPanel({
   const replaceTarget = useRef<string | null>(null);
 
   const handleReplaceFile = async (file: File, mediaId: string) => {
+    const validation = validateMediaFile(file);
+    if (validation) {
+      notify(validation, "error");
+      return;
+    }
     if (!window.confirm("Remplacer le fichier de ce média ? L'URL et les contenus qui le référencent resteront identiques.")) {
       return;
     }
@@ -154,6 +176,20 @@ export function IdeMediaPanel({
           </button>
         </div>
       </div>
+      <div className="ide-media-actions">
+        <span className="small muted" aria-live="polite">
+          {totalMedia} média{totalMedia > 1 ? "s" : ""}
+          {mediaItems.length < totalMedia ? ` · ${mediaItems.length} affichés` : ""}
+        </span>
+        <button
+          type="button"
+          className="button button-ghost button-sm"
+          title="Lister et supprimer les médias orphelins (non référencés)"
+          onClick={() => setCleanupOpen(true)}
+        >
+          <TrashIcon width={13} height={13} /> Nettoyer les orphelins
+        </button>
+      </div>
       <label className="checkbox-label ide-media-filter">
         <input
           type="checkbox"
@@ -177,14 +213,14 @@ export function IdeMediaPanel({
           </button>
         </div>
       )}
-      {query.data && query.data.media.length === 0 && (
+      {query.data && mediaItems.length === 0 && (
         <p className="ide-explorer-message muted">
           {q || unusedOnly ? "Aucun média ne correspond à ces critères." : "Aucun média pour le moment."}
         </p>
       )}
-      {query.data && query.data.media.length > 0 && (
+      {mediaItems.length > 0 && (
         <ul className="ide-media-list">
-          {query.data.media.map((media) => (
+          {mediaItems.map((media) => (
             <li key={media.id} className={`ide-media-card${media.usageCount === 0 ? " is-unused" : ""}`}>
               <button
                 type="button"
@@ -273,6 +309,18 @@ export function IdeMediaPanel({
           ))}
         </ul>
       )}
+      {query.hasNextPage && (
+        <button
+          type="button"
+          className="button button-sm"
+          disabled={query.isFetchingNextPage}
+          onClick={() => void query.fetchNextPage()}
+        >
+          {query.isFetchingNextPage
+            ? "Chargement…"
+            : `Charger plus (${totalMedia - mediaItems.length} restant(s))`}
+        </button>
+      )}
 
       <input
         ref={replaceInputFor}
@@ -351,6 +399,22 @@ export function IdeMediaPanel({
       {usageMedia && (
         <IdeMediaUsageModal media={usageMedia} onClose={() => setUsageMedia(null)} />
       )}
+
+      {cleanupOpen && (
+        <IdeMediaCleanupModal
+          onClose={() => setCleanupOpen(false)}
+          onDone={(report) => {
+            setCleanupOpen(false);
+            notify(
+              `${report.deleted} média(s) orphelin(s) supprimé(s)${
+                report.skipped > 0 ? `, ${report.skipped} ignoré(s) (encore référencé ou trop récent)` : ""
+              }.`,
+              "success",
+            );
+            refresh();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -388,6 +452,11 @@ function IdeMediaUploadModal({
       setError("Choisissez une image (JPEG, PNG ou WebP, 5 Mo max).");
       return;
     }
+    const validation = validateMediaFile(file);
+    if (validation) {
+      setError(validation);
+      return;
+    }
     setPending(true);
     try {
       const form = new FormData();
@@ -421,7 +490,11 @@ function IdeMediaUploadModal({
           <input
             type="file"
             accept="image/jpeg,image/png,image/webp"
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            onChange={(event) => {
+              const next = event.target.files?.[0] ?? null;
+              setFile(next);
+              setError(next ? validateMediaFile(next) : null);
+            }}
             required
           />
           <span className="hint">
@@ -794,6 +867,182 @@ function IdeMediaUsageModal({
           ))}
         </ul>
       )}
+    </Modal>
+  );
+}
+
+
+interface CleanupReport {
+  deleted: number;
+  skipped: number;
+  deletedIds: string[];
+}
+
+function IdeMediaCleanupModal({
+  onClose,
+  onDone,
+}: {
+  onClose: () => void;
+  onDone: (report: CleanupReport) => void;
+}) {
+  const [minAgeInput, setMinAgeInput] = useState("7");
+  const [minAgeDays, setMinAgeDays] = useState(7);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmText, setConfirmText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const query = useQuery({
+    queryKey: ["admin-media-orphans", minAgeDays],
+    queryFn: () =>
+      apiGet<{ media: AdminMediaItem[]; minAgeDays: number }>("/admin/media/orphans", {
+        minAgeDays: String(minAgeDays),
+      }),
+  });
+
+  const orphans = query.data?.media ?? [];
+  const allSelected = orphans.length > 0 && orphans.every((item) => selected.has(item.id));
+
+  const toggleAll = () => {
+    setSelected(allSelected ? new Set() : new Set(orphans.map((item) => item.id)));
+  };
+
+  const toggle = (id: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const applyAgeFilter = () => {
+    const value = Number.parseInt(minAgeInput, 10);
+    if (!Number.isFinite(value) || value < 0 || value > 3650) {
+      setError("Âge minimal invalide (0 à 3650 jours).");
+      return;
+    }
+    setError(null);
+    setSelected(new Set());
+    setMinAgeDays(value);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    if (selected.size === 0) {
+      setError("Sélectionnez au moins un média orphelin.");
+      return;
+    }
+    if (confirmText !== "SUPPRIMER") {
+      setError("Saisissez SUPPRIMER pour confirmer la suppression définitive.");
+      return;
+    }
+    setPending(true);
+    try {
+      const report = await apiPost<CleanupReport>("/admin/media/cleanup", {
+        mediaIds: [...selected],
+        confirm: "SUPPRIMER",
+        minAgeDays,
+      });
+      onDone(report);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <Modal open title="Nettoyage contrôlé des médias orphelins" onClose={onClose} wide>
+      <form className="form" onSubmit={(event) => void submit(event)}>
+        <p className="small">
+          Un média orphelin n'est référencé dans aucune page ni aucun article. Le serveur vérifie à
+          nouveau l'absence de référence au moment de la suppression ; les médias devenus
+          référencés sont ignorés. L'opération est tracée dans le journal d'audit.
+        </p>
+        <div className="ide-media-cleanup-age">
+          <label className="field">
+            <span>Âge minimal (jours)</span>
+            <input
+              type="number"
+              min={0}
+              max={3650}
+              value={minAgeInput}
+              onChange={(event) => setMinAgeInput(event.target.value)}
+            />
+          </label>
+          <button type="button" className="button button-sm" onClick={applyAgeFilter}>
+            Filtrer
+          </button>
+        </div>
+        {query.isLoading && <p className="small muted">Recherche des orphelins…</p>}
+        {query.isError && <p className="form-error">{errorMessage(query.error)}</p>}
+        {query.data && orphans.length === 0 && (
+          <p className="small muted">
+            Aucun média orphelin de plus de {minAgeDays} jour(s).
+          </p>
+        )}
+        {orphans.length > 0 && (
+          <>
+            <label className="checkbox-label">
+              <input type="checkbox" checked={allSelected} onChange={toggleAll} />
+              Tout sélectionner ({orphans.length})
+            </label>
+            <ul className="ide-media-cleanup-list">
+              {orphans.map((media) => (
+                <li key={media.id}>
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(media.id)}
+                      onChange={() => toggle(media.id)}
+                    />
+                    <img src={media.thumbUrl ?? media.url} alt="" loading="lazy" />
+                    <span>
+                      <strong>{media.name}</strong>
+                      <span className="small muted">
+                        {" "}
+                        · {formatBytes(media.sizeBytes)} · {formatDateTime(media.createdAt)}
+                      </span>
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <label className="field">
+          <span>
+            Confirmation : saisissez <strong>SUPPRIMER</strong> pour supprimer définitivement{" "}
+            {selected.size} média(s)
+          </span>
+          <input
+            type="text"
+            value={confirmText}
+            onChange={(event) => setConfirmText(event.target.value)}
+            autoComplete="off"
+            disabled={pending}
+          />
+        </label>
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="form-actions">
+          <button type="button" className="button button-ghost" onClick={onClose}>
+            Annuler
+          </button>
+          <button
+            type="submit"
+            className="button button-danger"
+            disabled={pending || selected.size === 0 || confirmText !== "SUPPRIMER"}
+          >
+            {pending ? "Suppression…" : `Supprimer ${selected.size} média(s)`}
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { CategoryItem, IdeTreePayload, TagItem } from "@shared/types";
 import { ACCESS_LEVELS, ACCESS_LABELS, type AccessLevel } from "@shared/constants";
 import { Link } from "react-router";
@@ -38,6 +39,9 @@ export function IdeProperties({
   dirty,
 }: IdePropertiesProps) {
   const data = tab.data;
+  const chapterOpts = useMemo(() => (tree ? chapterOptions(tree) : []), [tree]);
+  const documentationOpts = useMemo(() => (tree ? documentationOptions(tree) : []), [tree]);
+  const technologyOpts = useMemo(() => (tree ? technologyOptions(tree) : []), [tree]);
 
   const patch = (values: Record<string, unknown>) => {
     onChange((current) => ({ ...current, ...values }) as IdeData);
@@ -121,8 +125,8 @@ export function IdeProperties({
                 value={(data as { chapterId: string }).chapterId}
                 onChange={(event) => patch({ chapterId: event.target.value })}
               >
-                {tree && chapterOptions(tree).length > 0 ? (
-                  chapterOptions(tree).map((option) => (
+                {chapterOpts.length > 0 ? (
+                  chapterOpts.map((option) => (
                     <option key={option.id} value={option.id}>
                       {option.label}
                     </option>
@@ -234,8 +238,8 @@ export function IdeProperties({
               value={(data as IdeChapterData).documentationId}
               onChange={(event) => patch({ documentationId: event.target.value })}
             >
-              {tree && documentationOptions(tree).length > 0 ? (
-                documentationOptions(tree).map((option) => (
+              {documentationOpts.length > 0 ? (
+                documentationOpts.map((option) => (
                   <option key={option.id} value={option.id}>
                     {option.label}
                   </option>
@@ -266,8 +270,8 @@ export function IdeProperties({
                 value={(data as IdeDocumentationData).technologyId}
                 onChange={(event) => patch({ technologyId: event.target.value })}
               >
-                {tree && technologyOptions(tree).length > 0 ? (
-                  technologyOptions(tree).map((option) => (
+                {technologyOpts.length > 0 ? (
+                  technologyOpts.map((option) => (
                     <option key={option.id} value={option.id}>
                       {option.label}
                     </option>

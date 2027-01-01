@@ -5313,6 +5313,70 @@ kbd {
   color: var(--danger);
 }
 
+.ide-save-error-banner,
+.ide-conflict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.ide-save-error-banner {
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+
+.ide-conflict-banner {
+  background: var(--warning-subtle);
+}
+
+.ide-conflict-banner p {
+  margin: 2px 0 0;
+}
+
+.ide-media-cleanup-age {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.ide-media-cleanup-age .field {
+  flex: 1;
+  margin: 0;
+}
+
+.ide-media-cleanup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+}
+
+.ide-media-cleanup-list .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ide-media-cleanup-list img {
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
 /* --- IDE : responsive --------------------------------------------------- */
 
 @media (max-width: 1100px) {

@@ -171,20 +171,13 @@ export function IdeCreateDialog({
     }
   };
 
-  const parentOptions =
-    kind === "documentation"
-      ? tree
-        ? technologyOptions(tree)
-        : []
-      : kind === "chapter"
-        ? tree
-          ? documentationOptions(tree)
-          : []
-        : kind === "page"
-          ? tree
-            ? chapterOptions(tree)
-            : []
-          : [];
+  const parentOptions = useMemo(() => {
+    if (!tree) return [];
+    if (kind === "documentation") return technologyOptions(tree);
+    if (kind === "chapter") return documentationOptions(tree);
+    if (kind === "page") return chapterOptions(tree);
+    return [];
+  }, [kind, tree]);
 
   return (
     <Modal open={open} title={`Nouvelle ${label}`} onClose={onClose}>
@@ -363,15 +356,14 @@ export function IdeMoveDialog({
   useEffect(() => {
     if (open) setTarget(currentParentId);
   }, [open, currentParentId]);
+  const options = useMemo(() => {
+    if (!tree) return [];
+    if (kind === "page") return chapterOptions(tree);
+    if (kind === "chapter") return documentationOptions(tree);
+    if (kind === "documentation") return technologyOptions(tree);
+    return [];
+  }, [kind, tree]);
   if (!kind || !tree) return null;
-  const options =
-    kind === "page"
-      ? chapterOptions(tree)
-      : kind === "chapter"
-        ? documentationOptions(tree)
-        : kind === "documentation"
-          ? technologyOptions(tree)
-          : [];
   const label =
     kind === "page" ? "chapitre" : kind === "chapter" ? "documentation" : "technologie";
   return (
@@ -429,6 +421,7 @@ export function IdeDeleteDialog({
   title,
   tree,
   id,
+  unsavedCount = 0,
   pending,
   error,
   onClose,
@@ -439,6 +432,7 @@ export function IdeDeleteDialog({
   title: string;
   tree: IdeTreePayload | undefined;
   id: string;
+  unsavedCount?: number;
   pending: boolean;
   error: string | null;
   onClose: () => void;
@@ -450,7 +444,7 @@ export function IdeDeleteDialog({
   if (kind === "technology") {
     const tech = tree ? findTechnology(tree, id) : null;
     detail = tech
-      ? `${tech.documentations.length} documentation(s) et ${descendants} élément(s) imbriqué(s)`
+      ? `${tech.documentations.length} documentation(s) et ${Math.max(0, descendants - tech.documentations.length)} chapitre(s)/page(s)`
       : "";
   } else if (kind === "documentation") {
     const found = tree ? findDocumentation(tree, id) : null;
@@ -478,6 +472,12 @@ export function IdeDeleteDialog({
           </p>
         )}
         {descendants === 0 && detail && <p className="muted">Seront également supprimés : {detail}.</p>}
+        {unsavedCount > 0 && (
+          <p className="form-error">
+            {unsavedCount} onglet(s) ouvert(s) sur cet élément contiennent des modifications non
+            enregistrées qui seront perdues.
+          </p>
+        )}
         <p className="muted">Cette action est irréversible.</p>
         {error && (
           <p className="form-error" role="alert">
@@ -586,6 +586,8 @@ export function IdeShortcutsDialog({ open, onClose }: { open: boolean; onClose: 
     ["F2", "Renommer l'élément sélectionné dans l'explorateur"],
     ["Ctrl/Cmd + B", "Afficher / masquer l'explorateur"],
     ["Ctrl/Cmd + J", "Afficher / masquer le panneau contextuel"],
+    ["Tous onglets", "Sauvegarde automatique des onglets modifiés après 1,4 s d'inactivité"],
+    ["Flèches / Début / Fin", "Naviguer entre les onglets et l'arborescence au clavier"],
     ["Échap", "Fermer la boîte de dialogue en cours"],
   ];
   return (

@@ -1,7 +1,8 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AdminMediaItem, MediaUsageItem } from "@shared/types";
+import { validateMediaFile } from "@shared/media";
 import { ApiError, apiDelete, apiGet, apiPatch, apiUpload, errorMessage } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import { useToast } from "../lib/toast";
@@ -24,14 +25,26 @@ export function AdminMedia() {
   const [q, setQ] = useState("");
   const [unusedOnly, setUnusedOnly] = useState(false);
 
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: ["admin-media", q, unusedOnly],
-    queryFn: () =>
-      apiGet<{ media: AdminMediaItem[] }>("/admin/media", {
-        q,
-        unused: unusedOnly ? "1" : undefined,
-      }),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      apiGet<{ media: AdminMediaItem[]; total: number; limit: number; offset: number }>(
+        "/admin/media",
+        {
+          q,
+          unused: unusedOnly ? "1" : undefined,
+          limit: 50,
+          offset: pageParam,
+        },
+      ),
+    getNextPageParam: (lastPage) => {
+      const next = lastPage.offset + lastPage.media.length;
+      return next < lastPage.total ? next : undefined;
+    },
   });
+  const mediaItems = query.data?.pages.flatMap((page) => page.media) ?? [];
+  const totalMedia = query.data?.pages[0]?.total ?? mediaItems.length;
 
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
@@ -51,6 +64,11 @@ export function AdminMedia() {
     setError(null);
     if (!file) {
       setError("Choisissez une image (JPEG, PNG ou WebP, 5 Mo max).");
+      return;
+    }
+    const validation = validateMediaFile(file);
+    if (validation) {
+      setError(validation);
       return;
     }
     setPending(true);
@@ -121,7 +139,11 @@ export function AdminMedia() {
                 id="media-file"
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
-                onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+                onChange={(event) => {
+                  const next = event.target.files?.[0] ?? null;
+                  setFile(next);
+                  setError(next ? validateMediaFile(next) : null);
+                }}
                 required
               />
               <span className="hint">
@@ -201,27 +223,47 @@ export function AdminMedia() {
 
         {query.isLoading && <Loading />}
         {query.isError && <ErrorBox error={query.error} onRetry={() => void query.refetch()} />}
-        {query.data && query.data.media.length === 0 && (
+        {query.data && mediaItems.length === 0 && (
           <EmptyState title="Aucun média">
             {q || unusedOnly
               ? "Aucun média ne correspond à ces critères."
               : "Téléversez votre première image pour commencer."}
           </EmptyState>
         )}
-        {query.data && query.data.media.length > 0 && (
-          <ul className="media-grid">
-            {query.data.media.map((media) => (
-              <MediaCard
-                key={media.id}
-                media={media}
-                onChanged={refresh}
-                onCopy={() => void copy(media)}
-                onCopyUrl={() => void copyUrl(media)}
-                onShowUsage={() => setUsageMedia(media)}
-                notify={notify}
-              />
-            ))}
-          </ul>
+        {mediaItems.length > 0 && (
+          <>
+            <p className="small muted">
+              {totalMedia} média{totalMedia > 1 ? "s" : ""}
+              {mediaItems.length < totalMedia ? ` · ${mediaItems.length} affichés` : ""}
+            </p>
+            <ul className="media-grid">
+              {mediaItems.map((media) => (
+                <MediaCard
+                  key={media.id}
+                  media={media}
+                  onChanged={refresh}
+                  onCopy={() => void copy(media)}
+                  onCopyUrl={() => void copyUrl(media)}
+                  onShowUsage={() => setUsageMedia(media)}
+                  notify={notify}
+                />
+              ))}
+            </ul>
+            {query.hasNextPage && (
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={query.isFetchingNextPage}
+                  onClick={() => void query.fetchNextPage()}
+                >
+                  {query.isFetchingNextPage
+                    ? "Chargement…"
+                    : `Charger plus (${totalMedia - mediaItems.length} restant(s))`}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </SectionCard>
 
@@ -268,6 +310,11 @@ function MediaCard({
   };
 
   const replace = async (nextFile: File) => {
+    const validation = validateMediaFile(nextFile);
+    if (validation) {
+      notify(validation, "error");
+      return;
+    }
     if (!window.confirm(`Remplacer le fichier de « ${media.name} » ? L'URL du média restera identique.`)) {
       return;
     }

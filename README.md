@@ -146,6 +146,66 @@ npm run deploy
       duplication/réorganisation, permissions, Markdown avancé, médias/doublons/
       réutilisation/suppression sécurisée, autosave/révisions/restauration,
       sauvegarde locale, publication programmée.
+- [x] **Fiabilité d'édition** : sauvegarde automatique de tous les onglets modifiés
+      (pas seulement l'onglet actif), file d'enregistrement sérialisée par onglet,
+      reprise automatique après erreur réseau ou 5xx, état de sauvegarde explicite
+      (enregistrement, enregistré, échec, conflit), conservation de la sauvegarde
+      locale lors d'une fermeture sans enregistrement, avertissement avant suppression
+      d'un contenu dont des onglets contiennent des modifications non enregistrées.
+- [x] **Gestion des conflits** : contrôle de version optimiste `expectedUpdatedAt`
+      sur `PATCH /admin/pages/:id` et `PATCH /admin/articles/:id` (comparaison
+      atomique en base, réponse `409 edit_conflict` avec `details.currentUpdatedAt`).
+      L'IDE affiche un bandeau permettant de recharger la version serveur ou
+      d'écraser explicitement avec les modifications locales.
+- [x] **Médiathèque IDE** : liste paginée (`GET /admin/media?limit=&offset=`, chargement
+      progressif), validation client partagée (`src/shared/media.ts`), vue des
+      orphelins (`GET /admin/media/orphans?minAgeDays=`) et nettoyage contrôlé
+      (`POST /admin/media/cleanup` avec sélection explicite, confirmation
+      `SUPPRIMER`, nouvelle vérification serveur des références et de l'âge, audit
+      `content.media_cleanup`, suppression des objets de stockage).
+- [x] **Ergonomie et accessibilité** : onglets navigables au clavier
+      (flèches, Début/Fin), panneaux redimensionnables au clavier avec valeurs ARIA
+      et double-clic de réinitialisation, arborescence activable au clavier,
+      mémoïsation des options et filtres, messages d'aide cohérents.
+
+### IDE rédactionnel — architecture et fonctionnement
+
+- **Client** (`src/client/admin/ide/`) : `AdminIde.tsx` orchestre l'état des onglets,
+  la sauvegarde, les dialogues et les raccourcis ; `ideModel.ts` contient les types
+  de données, conversions API, payloads, empreintes de comparaison et sauvegardes
+  locales ; `IdeExplorer.tsx`, `IdeProperties.tsx`, `IdeMarkdownEditor.tsx`,
+  `IdeMediaPanel.tsx`, `IdeHistoryPanel.tsx` et `IdeDialogs.tsx` sont les panneaux
+  spécialisés. L'API HTTP est centralisée dans `src/client/lib/api.ts` (les erreurs
+  réseau sont normalisées en `ApiError` de code `network_error`).
+- **Serveur** (`src/worker/routes/admin-content.ts`) : l'arborescence
+  `GET /admin/ide/tree` ne charge pas les contenus Markdown ; pages et articles sont
+  chargés à l'ouverture d'un onglet. Les écritures passent par une transaction,
+  mettent à jour `media_links`, créent/coalescent les révisions et journalisent
+  l'audit. Seul le serveur valide les fichiers binaires des médias.
+- **Sauvegarde et conflits** : les modifications sont enregistrées localement après
+  350 ms (récupération après interruption) puis envoyées automatiquement après 1,4 s
+  d'inactivité pour chaque onglet modifié. `Ctrl/Cmd+S` effectue une sauvegarde
+  explicite complète (statut, métadonnées, contenu). Chaque PATCH page/article
+  transporte `expectedUpdatedAt` (horodatage serveur) ; en cas de version dépassée,
+  le serveur répond `409 edit_conflict` sans rien écrire et l'IDE propose de
+  recharger ou d'écraser. Les erreurs réseau/5xx déclenchent une nouvelle tentative
+  automatique (5 s) en conservant les modifications localement.
+- **Médiathèque** : import validé côté client puis détecté côté serveur par SHA-256
+  (doublon → 409 avec le média existant à réutiliser), remplacement à URL stable,
+  suppression d'un média référencé bloquée (`409 media_in_use`). Pour nettoyer les
+  orphelins : ouvrir « Nettoyer les orphelins » dans le panneau Médias, choisir
+  l'âge minimal (par défaut 7 jours), sélectionner les médias, saisir `SUPPRIMER`
+  puis valider. Le serveur revérifie dans une transaction qu'aucun lien n'existe,
+  supprime les lignes et les objets de stockage, et journalise l'opération ; les
+  médias devenus référencés entre-temps sont ignorés et signalés.
+- **Ergonomie** : panneaux latéraux redimensionnables (souris, flèches clavier,
+  double-clic), onglets au clavier, recherche d'arborescence et ouverture rapide,
+  thèmes clair/sombre existants, aperçu Markdown identique au rendu public via
+  `/admin/markdown/preview`. Les vues étroites empilent les panneaux et passent
+  l'éditeur partagé en colonne unique.
+- **Vérifications** : `npm run typecheck`, `npm run build`, tests unitaires
+  (`tests/unit/media.test.ts` pour la validation des médias) et intégration
+  (`tests/integration/v3.test.ts` pour conflits, pagination, orphelins et nettoyage).
 
 ### V2 — développée localement (à committer, pousser et déployer)
 

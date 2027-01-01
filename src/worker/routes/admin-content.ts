@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import type { Client } from "pg";
 import { z } from "zod";
 import { ACCESS_LEVELS, type AccessLevel } from "../../shared/constants";
+import { MEDIA_MAX_BYTES } from "../../shared/media";
 import type { AppEnv } from "../types";
 import { withTransaction } from "../db/client";
 import { requireAdmin } from "../middleware";
@@ -32,7 +33,6 @@ import { assertUuid, parseBody, pgError } from "../lib/validation";
 export const adminContentRoutes = new Hono<AppEnv>();
 adminContentRoutes.use("*", requireAdmin);
 
-const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
 
 function iso(value: unknown): string | null {
   if (value === null || value === undefined) return null;
@@ -89,6 +89,50 @@ function handleUnique(error: unknown, mapping: Record<string, [string, string]>)
   }
   throw error;
 }
+
+function timestampMs(value: Date | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  const time = date.getTime();
+  return Number.isNaN(time) ? null : time;
+}
+
+function editConflictError(currentUpdatedAt: Date | string | null | undefined): ApiError {
+  return new ApiError(
+    409,
+    "edit_conflict",
+    "Ce contenu a été modifié ailleurs depuis son ouverture. Rechargez la version serveur ou forcez l'enregistrement de vos modifications.",
+    { currentUpdatedAt: iso(currentUpdatedAt) },
+  );
+}
+
+/** Rejette une écriture fondée sur une version serveur dépassée (conflit d'édition). */
+function assertNoEditConflict(
+  existingUpdatedAt: Date | string | null | undefined,
+  expectedUpdatedAt: string | undefined,
+): void {
+  if (!expectedUpdatedAt) return;
+  const expected = timestampMs(expectedUpdatedAt);
+  const current = timestampMs(existingUpdatedAt);
+  if (expected === null) {
+    throw new ApiError(400, "validation_error", "Date de dernière modification attendue invalide.");
+  }
+  if (current !== null && expected !== current) {
+    throw editConflictError(existingUpdatedAt);
+  }
+}
+
+function expectedAsDate(value: string | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+const expectedUpdatedAtField = z
+  .string()
+  .trim()
+  .refine((value) => !Number.isNaN(new Date(value).getTime()), "Date de dernière modification attendue invalide.")
+  .optional();
 
 const slugField = z
   .string()
@@ -221,13 +265,28 @@ adminContentRoutes.delete("/technologies/:id", async (c) => {
         WHERE d.technology_id = $1`,
       [id],
     );
-    const result = await db.query(`DELETE FROM infoboule.technologies WHERE id = $1`, [id]);
-    if ((result.rowCount ?? 0) === 0) throw notFound("Technologie introuvable.");
+    const docs = await db.query<{ id: string }>(
+      `SELECT id FROM infoboule.documentations WHERE technology_id = $1`,
+      [id],
+    );
     await deleteRevisions(
       db,
       "page",
       pages.rows.map((row) => row.id),
     );
+    await deleteContentReferences(db, [
+      ...docs.rows.map((row) => ({ type: "documentation" as const, id: row.id })),
+      ...pages.rows.map((row) => ({ type: "page" as const, id: row.id })),
+    ]);
+    await db.query(
+      `DELETE FROM infoboule.reading_progress rp
+        USING infoboule.pages p, infoboule.chapters c, infoboule.documentations d
+        WHERE rp.resource_type = 'page' AND rp.resource_id = p.id
+          AND p.chapter_id = c.id AND c.documentation_id = d.id AND d.technology_id = $1`,
+      [id],
+    );
+    const result = await db.query(`DELETE FROM infoboule.technologies WHERE id = $1`, [id]);
+    if ((result.rowCount ?? 0) === 0) throw notFound("Technologie introuvable.");
     await logAudit(c, "content", "content.technology_deleted", "technology", id);
   });
   return c.json({ ok: true });
@@ -680,6 +739,7 @@ const pageUpdateSchema = z.object({
   chapterId: z.string().optional(),
   scheduledAt: scheduledAtField,
   autosave: z.boolean().optional(),
+  expectedUpdatedAt: expectedUpdatedAtField,
 });
 
 async function syncMediaLinks(
@@ -693,14 +753,14 @@ async function syncMediaLinks(
   if (target.articleId) {
     await db.query(`DELETE FROM infoboule.media_links WHERE article_id = $1`, [target.articleId]);
   }
-  for (const mediaId of extractMediaIds(html)) {
-    await db.query(
-      `INSERT INTO infoboule.media_links (media_id, page_id, article_id)
-       SELECT m.id, $2::uuid, $3::uuid FROM infoboule.media m WHERE m.id = $1::uuid
-       ON CONFLICT DO NOTHING`,
-      [mediaId, target.pageId ?? null, target.articleId ?? null],
-    );
-  }
+  const mediaIds = extractMediaIds(html);
+  if (mediaIds.length === 0) return;
+  await db.query(
+    `INSERT INTO infoboule.media_links (media_id, page_id, article_id)
+     SELECT m.id, $2::uuid, $3::uuid FROM infoboule.media m WHERE m.id = ANY($1::uuid[])
+     ON CONFLICT DO NOTHING`,
+    [mediaIds, target.pageId ?? null, target.articleId ?? null],
+  );
 }
 
 async function loadAdminPage(db: Client, id: string) {
@@ -880,14 +940,16 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
     published_at: Date | null;
     scheduled_at: Date | null;
     sort_order: number;
+    updated_at: Date;
   }>(
     `SELECT chapter_id, title, slug::text AS slug, content_md, content_html, toc, access_level, status,
-            published_at, scheduled_at, sort_order
+            published_at, scheduled_at, sort_order, updated_at
        FROM infoboule.pages WHERE id = $1`,
     [id],
   );
   const existing = rows[0];
   if (!existing) throw notFound("Page introuvable.");
+  assertNoEditConflict(existing.updated_at, body.expectedUpdatedAt);
   const chapterId = body.chapterId ? assertUuid(body.chapterId) : existing.chapter_id;
   if (chapterId !== existing.chapter_id) {
     const chapter = await db.query(`SELECT 1 FROM infoboule.chapters WHERE id = $1`, [chapterId]);
@@ -907,14 +969,15 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
         : existing.scheduled_at;
   const contentHtml = rendered?.html ?? existing.content_html;
   const toc = rendered ? rendered.toc : existing.toc;
+  const expectedDate = expectedAsDate(body.expectedUpdatedAt);
   await withTransaction(db, async () => {
     try {
-      await db.query(
+      const result = await db.query(
         `UPDATE infoboule.pages
             SET chapter_id = $2, title = $3, slug = $4, content_md = $5, content_html = $6,
                 toc = $7::jsonb, access_level = $8, status = $9, published_at = $10,
                 sort_order = $11, updated_by = $12, scheduled_at = $13
-          WHERE id = $1`,
+          WHERE id = $1 AND ($14::timestamptz IS NULL OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $14::timestamptz))`,
         [
           id,
           chapterId,
@@ -929,9 +992,19 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
           body.sortOrder ?? existing.sort_order,
           c.get("user")?.id ?? null,
           scheduledAt,
+          expectedDate,
         ],
       );
+      if ((result.rowCount ?? 0) === 0) {
+        const current = await db.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM infoboule.pages WHERE id = $1`,
+          [id],
+        );
+        if (!current.rows[0]) throw notFound("Page introuvable.");
+        throw editConflictError(current.rows[0].updated_at);
+      }
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       handleUnique(error, {
         pages_chapter_slug_key: ["slug_taken", "Ce slug est déjà utilisé dans ce chapitre."],
       });
@@ -1107,6 +1180,7 @@ const articleUpdateSchema = z.object({
   tagIds: z.array(z.string()).max(50).optional(),
   scheduledAt: scheduledAtField,
   autosave: z.boolean().optional(),
+  expectedUpdatedAt: expectedUpdatedAtField,
 });
 
 async function replaceArticleTerms(
@@ -1252,14 +1326,16 @@ adminContentRoutes.patch("/articles/:id", async (c) => {
     status: "draft" | "published";
     published_at: Date | null;
     scheduled_at: Date | null;
+    updated_at: Date;
   }>(
     `SELECT title, slug::text AS slug, excerpt, content_md, content_html, toc, access_level, status,
-            published_at, scheduled_at
+            published_at, scheduled_at, updated_at
        FROM infoboule.articles WHERE id = $1`,
     [id],
   );
   const existing = rows[0];
   if (!existing) throw notFound("Article introuvable.");
+  assertNoEditConflict(existing.updated_at, body.expectedUpdatedAt);
   const contentMd = body.contentMd ?? existing.content_md;
   const rendered = body.contentMd !== undefined ? renderMarkdown(contentMd) : null;
   const contentHtml = rendered?.html ?? existing.content_html;
@@ -1278,14 +1354,15 @@ adminContentRoutes.patch("/articles/:id", async (c) => {
   const newSlug = body.slug ?? existing.slug;
   const newExcerpt = body.excerpt === undefined ? existing.excerpt : body.excerpt;
   const newAccessLevel = body.accessLevel ?? existing.access_level;
+  const expectedDate = expectedAsDate(body.expectedUpdatedAt);
   await withTransaction(db, async () => {
     try {
-      await db.query(
+      const result = await db.query(
         `UPDATE infoboule.articles
             SET title = $2, slug = $3, excerpt = $4, content_md = $5, content_html = $6,
                 toc = $7::jsonb, access_level = $8, status = $9, published_at = $10, updated_by = $11,
                 scheduled_at = $12
-          WHERE id = $1`,
+          WHERE id = $1 AND ($13::timestamptz IS NULL OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $13::timestamptz))`,
         [
           id,
           newTitle,
@@ -1299,9 +1376,19 @@ adminContentRoutes.patch("/articles/:id", async (c) => {
           publishedAt,
           c.get("user")?.id ?? null,
           scheduledAt,
+          expectedDate,
         ],
       );
+      if ((result.rowCount ?? 0) === 0) {
+        const current = await db.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM infoboule.articles WHERE id = $1`,
+          [id],
+        );
+        if (!current.rows[0]) throw notFound("Article introuvable.");
+        throw editConflictError(current.rows[0].updated_at);
+      }
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       handleUnique(error, {
         articles_slug_key: ["slug_taken", "Ce slug est déjà utilisé pour un article."],
       });
@@ -1637,7 +1724,7 @@ async function readUploadedImage(c: Context<AppEnv>): Promise<{
     throw new ApiError(400, "file_missing", "Aucun fichier fourni.");
   }
   if (file.size === 0) throw new ApiError(400, "file_empty", "Le fichier est vide.");
-  if (file.size > MAX_MEDIA_BYTES) {
+  if (file.size > MEDIA_MAX_BYTES) {
     throw new ApiError(413, "file_too_large", "Le fichier dépasse la taille maximale de 5 Mo.");
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1735,19 +1822,117 @@ adminContentRoutes.get("/media", async (c) => {
   const db = c.get("db");
   const q = (c.req.query("q") ?? "").trim().slice(0, 120);
   const unused = c.req.query("unused") === "1" || c.req.query("unused") === "true";
+  const rawLimit = Number.parseInt(c.req.query("limit") ?? "", 10);
+  const rawOffset = Number.parseInt(c.req.query("offset") ?? "", 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(300, Math.max(1, rawLimit)) : 300;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, rawOffset) : 0;
+  const [rowsRes, countRes] = await Promise.all([
+    db.query<MediaRow>(
+      `${MEDIA_SELECT}
+        WHERE ($1::text = '' OR m.name ILIKE '%' || $1 || '%'
+               OR COALESCE(m.alt_text, '') ILIKE '%' || $1 || '%'
+               OR COALESCE(m.original_name, '') ILIKE '%' || $1 || '%')
+          AND ($2::boolean = false OR NOT EXISTS (
+                SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id
+              ))
+        ORDER BY m.created_at DESC
+        LIMIT $3 OFFSET $4`,
+      [q, unused, limit, offset],
+    ),
+    db.query<{ total: number }>(
+      `SELECT count(*)::int AS total
+         FROM infoboule.media m
+        WHERE ($1::text = '' OR m.name ILIKE '%' || $1 || '%'
+               OR COALESCE(m.alt_text, '') ILIKE '%' || $1 || '%'
+               OR COALESCE(m.original_name, '') ILIKE '%' || $1 || '%')
+          AND ($2::boolean = false OR NOT EXISTS (
+                SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id
+              ))`,
+      [q, unused],
+    ),
+  ]);
+  return c.json({
+    media: rowsRes.rows.map(mapMedia),
+    total: countRes.rows[0]?.total ?? rowsRes.rows.length,
+    limit,
+    offset,
+  });
+});
+
+function parseMinAgeDays(raw: string | undefined, fallback = 7): number | null {
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number.parseInt(raw, 10);
+  if (!Number.isFinite(value) || value < 0 || value > 3650) return null;
+  return value;
+}
+
+/** Médias orphelins (aucune référence) assez anciens pour un nettoyage contrôlé. */
+adminContentRoutes.get("/media/orphans", async (c) => {
+  const db = c.get("db");
+  const minAgeDays = parseMinAgeDays(c.req.query("minAgeDays"));
+  if (minAgeDays === null) {
+    throw new ApiError(400, "validation_error", "Âge minimal invalide (0 à 3650 jours).");
+  }
   const { rows } = await db.query<MediaRow>(
     `${MEDIA_SELECT}
-      WHERE ($1::text = '' OR m.name ILIKE '%' || $1 || '%'
-             OR COALESCE(m.alt_text, '') ILIKE '%' || $1 || '%'
-             OR COALESCE(m.original_name, '') ILIKE '%' || $1 || '%')
-        AND ($2::boolean = false OR NOT EXISTS (
-              SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id
-            ))
-      ORDER BY m.created_at DESC
-      LIMIT 300`,
-    [q, unused],
+      WHERE NOT EXISTS (SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id)
+        AND m.created_at <= now() - ($1::int * interval '1 day')
+      ORDER BY m.created_at ASC
+      LIMIT 200`,
+    [minAgeDays],
   );
-  return c.json({ media: rows.map(mapMedia) });
+  return c.json({ media: rows.map(mapMedia), minAgeDays });
+});
+
+const mediaCleanupSchema = z.object({
+  mediaIds: z.array(z.string()).min(1).max(200),
+  confirm: z.literal("SUPPRIMER"),
+  minAgeDays: z.number().int().min(0).max(3650).optional(),
+});
+
+/**
+ * Nettoyage contrôlé de médias inutilisés : confirmation explicite, nouvelle
+ * vérification serveur de l'absence de référence (et de l'âge si fourni),
+ * suppression atomique en base puis retrait des objets de stockage, audit.
+ */
+adminContentRoutes.post("/media/cleanup", async (c) => {
+  const db = c.get("db");
+  const body = await parseBody(c, mediaCleanupSchema);
+  const ids = [...new Set(body.mediaIds.map((value) => assertUuid(value)))];
+  const deleted: Array<{ id: string; storage_key: string; thumb_key: string | null }> = [];
+  await withTransaction(db, async () => {
+    const params: unknown[] = [ids];
+    let ageClause = "";
+    if (body.minAgeDays !== undefined) {
+      params.push(body.minAgeDays);
+      ageClause = "AND m.created_at <= now() - ($2::int * interval '1 day')";
+    }
+    const { rows } = await db.query<{ id: string; storage_key: string; thumb_key: string | null }>(
+      `DELETE FROM infoboule.media m
+        WHERE m.id = ANY($1::uuid[])
+          AND NOT EXISTS (SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id)
+          ${ageClause}
+        RETURNING m.id, m.storage_key, m.thumb_key`,
+      params,
+    );
+    deleted.push(...rows);
+    if (deleted.length > 0) {
+      await logAudit(c, "content", "content.media_cleanup", "media", null, {
+        count: deleted.length,
+        mediaIds: deleted.map((row) => row.id),
+        minAgeDays: body.minAgeDays ?? null,
+      });
+    }
+  });
+  for (const row of deleted) {
+    await storageDelete(c.env, "media", row.storage_key);
+    if (row.thumb_key) await storageDelete(c.env, "media", row.thumb_key);
+  }
+  return c.json({
+    deleted: deleted.length,
+    skipped: ids.length - deleted.length,
+    deletedIds: deleted.map((row) => row.id),
+  });
 });
 
 adminContentRoutes.get("/media/:id/usage", async (c) => {
@@ -1979,26 +2164,25 @@ adminContentRoutes.post("/media/:id/replace", async (c) => {
 adminContentRoutes.delete("/media/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
-  const { rows } = await db.query<{
-    storage_key: string;
-    thumb_key: string | null;
-    usage_count: number;
-  }>(
-    `SELECT m.storage_key, m.thumb_key,
-            (SELECT count(*)::int FROM infoboule.media_links ml WHERE ml.media_id = m.id) AS usage_count
-       FROM infoboule.media m WHERE m.id = $1`,
+  // Suppression atomique : la vérification d'absence de référence et la
+  // suppression sont faites dans la même instruction SQL.
+  const result = await db.query<{ storage_key: string; thumb_key: string | null }>(
+    `DELETE FROM infoboule.media m
+      WHERE m.id = $1
+        AND NOT EXISTS (SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id)
+      RETURNING m.storage_key, m.thumb_key`,
     [id],
   );
-  const media = rows[0];
-  if (!media) throw notFound("Média introuvable.");
-  if (Number(media.usage_count) > 0) {
+  const media = result.rows[0];
+  if (!media) {
+    const exists = await db.query(`SELECT 1 FROM infoboule.media WHERE id = $1`, [id]);
+    if ((exists.rowCount ?? 0) === 0) throw notFound("Média introuvable.");
     throw new ApiError(
       409,
       "media_in_use",
       "Ce média est encore référencé dans un contenu. Retirez-le du contenu avant de le supprimer.",
     );
   }
-  await db.query(`DELETE FROM infoboule.media WHERE id = $1`, [id]);
   await storageDelete(c.env, "media", media.storage_key);
   if (media.thumb_key) await storageDelete(c.env, "media", media.thumb_key);
   await logAudit(c, "content", "content.media_deleted", "media", id);

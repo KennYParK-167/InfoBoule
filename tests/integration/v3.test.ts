@@ -627,15 +627,20 @@ describe.skipIf(!hasLocalHyperdrive)("V3 — IDE rédactionnel (base réelle)", 
     const dupChapterNode = findNode(tree, "chapter", dupChapter.body.id);
     expect(dupChapterNode).not.toBeNull();
     expect(dupChapterNode.title).toBe("Chapitre 1 (copie)");
-    expect(dupChapterNode.pages).toHaveLength(3);
-    const originalPageIds = [page1Id, page2Id, page3Id];
+    const originalPageIds = [page1Id, page2Id, page3Id, dupPage.body.id];
+    expect(dupChapterNode.pages).toHaveLength(4);
     for (const copy of dupChapterNode.pages) {
       createdPageIds.push(copy.id);
       expect(copy.status).toBe("draft");
       expect(originalPageIds).not.toContain(copy.id);
     }
     expect(dupChapterNode.pages.map((copy: any) => copy.title)).toEqual(
-      expect.arrayContaining(["Page 1 renommée", "Page 2", "Page 3"]),
+      expect.arrayContaining([
+        "Page 1 renommée",
+        "Page 1 renommée (copie)",
+        "Page 2",
+        "Page 3",
+      ]),
     );
 
     // Suppression d'un chapitre dupliqué (les pages et brouillons associés disparaissent).
@@ -868,6 +873,134 @@ describe.skipIf(!hasLocalHyperdrive)("V3 — IDE rédactionnel (base réelle)", 
     expect(usageAfterRemove.status).toBe(200);
     expect(usageAfterRemove.body.usage).toHaveLength(1);
     expect(usageAfterRemove.body.usage[0].id).toBe(mediaArticleId);
+
+    // --- Pagination, orphelins et nettoyage contrôlé ---
+    const pngCleanup1 = makePng(24, 24, `v3-${runId}-cleanup-1`);
+    const pngCleanup2 = makePng(26, 26, `v3-${runId}-cleanup-2`);
+    const uploadCleanup1 = await api("POST", "/api/admin/media", {
+      cookie: admin.cookie,
+      body: uploadFile(pngCleanup1, "orphelin-1.png", "image/png", {
+        name: `Orphelin 1 ${runId}`,
+      }),
+    });
+    expect(uploadCleanup1.status).toBe(201);
+    const cleanup1 = uploadCleanup1.body.media;
+    createdMediaIds.push(cleanup1.id);
+    const uploadCleanup2 = await api("POST", "/api/admin/media", {
+      cookie: admin.cookie,
+      body: uploadFile(pngCleanup2, "orphelin-2.png", "image/png", {
+        name: `Orphelin 2 ${runId}`,
+      }),
+    });
+    expect(uploadCleanup2.status).toBe(201);
+    const cleanup2 = uploadCleanup2.body.media;
+    createdMediaIds.push(cleanup2.id);
+
+    const page1 = await api(
+      "GET",
+      `/api/admin/media?q=${encodeURIComponent(`Orphelin`)}&limit=1&offset=0`,
+      { cookie: admin.cookie },
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.body.total).toBeGreaterThanOrEqual(2);
+    expect(page1.body.limit).toBe(1);
+    expect(page1.body.offset).toBe(0);
+    expect(page1.body.media).toHaveLength(1);
+    const page2 = await api(
+      "GET",
+      `/api/admin/media?q=${encodeURIComponent(`Orphelin`)}&limit=1&offset=1`,
+      { cookie: admin.cookie },
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.body.media).toHaveLength(1);
+    expect(page2.body.media[0].id).not.toBe(page1.body.media[0].id);
+
+    const orphans = await api("GET", "/api/admin/media/orphans?minAgeDays=0", {
+      cookie: admin.cookie,
+    });
+    expect(orphans.status).toBe(200);
+    expect(orphans.body.minAgeDays).toBe(0);
+    const orphanIds = orphans.body.media.map((item: any) => item.id);
+    expect(orphanIds).toContain(cleanup1.id);
+    expect(orphanIds).toContain(cleanup2.id);
+    expect(orphanIds).not.toContain(media1.id);
+    const invalidOrphans = await api("GET", "/api/admin/media/orphans?minAgeDays=abc", {
+      cookie: admin.cookie,
+    });
+    expect(invalidOrphans.status).toBe(400);
+
+    // Confirmation stricte obligatoire.
+    const badCleanup = await api("POST", "/api/admin/media/cleanup", {
+      cookie: admin.cookie,
+      body: { mediaIds: [cleanup1.id], confirm: "oui" },
+    });
+    expect(badCleanup.status).toBe(400);
+
+    // Un média référencé dans la sélection est ignoré, un orphelin est supprimé.
+    const cleanupMixed = await api("POST", "/api/admin/media/cleanup", {
+      cookie: admin.cookie,
+      body: {
+        mediaIds: [media1.id, cleanup1.id],
+        confirm: "SUPPRIMER",
+        minAgeDays: 0,
+      },
+    });
+    expect(cleanupMixed.status).toBe(200);
+    expect(cleanupMixed.body.deleted).toBe(1);
+    expect(cleanupMixed.body.skipped).toBe(1);
+    expect(cleanupMixed.body.deletedIds).toEqual([cleanup1.id]);
+
+    // Le média trop récent est ignoré si l'âge minimal n'est pas atteint.
+    const ageSkipped = await api("POST", "/api/admin/media/cleanup", {
+      cookie: admin.cookie,
+      body: {
+        mediaIds: [cleanup2.id],
+        confirm: "SUPPRIMER",
+        minAgeDays: 3650,
+      },
+    });
+    expect(ageSkipped.status).toBe(200);
+    expect(ageSkipped.body.deleted).toBe(0);
+    expect(ageSkipped.body.skipped).toBe(1);
+
+    const cleanupRest = await api("POST", "/api/admin/media/cleanup", {
+      cookie: admin.cookie,
+      body: { mediaIds: [cleanup2.id], confirm: "SUPPRIMER" },
+    });
+    expect(cleanupRest.status).toBe(200);
+    expect(cleanupRest.body.deleted).toBe(1);
+    expect(cleanupRest.body.deletedIds).toEqual([cleanup2.id]);
+
+    // Le média référencé et l'audit de nettoyage sont conservés côté base.
+    const cleanupState = await withDb(testEnv, async (db) => {
+      const media = await db.query(`SELECT 1 FROM infoboule.media WHERE id = $1`, [media1.id]);
+      const gone = await db.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM infoboule.media WHERE id = ANY($1::uuid[])`,
+        [[cleanup1.id, cleanup2.id]],
+      );
+      const audit = await db.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM infoboule.audit_logs
+          WHERE action = 'content.media_cleanup' AND metadata->'mediaIds' ?| $1::text[]`,
+        [[cleanup1.id, cleanup2.id]],
+      );
+      return {
+        media1Exists: (media.rowCount ?? 0) === 1,
+        gone: gone.rows[0]?.count ?? -1,
+        audit: audit.rows[0]?.count ?? 0,
+      };
+    });
+    expect(cleanupState.media1Exists).toBe(true);
+    expect(cleanupState.gone).toBe(0);
+    expect(cleanupState.audit).toBeGreaterThanOrEqual(2);
+
+    // Vérifie que les objets de stockage supprimés ne restent pas dans le stub.
+    const deletedStorageCalls = storageLog.filter(
+      (entry) =>
+        entry.method === "DELETE" &&
+        entry.bucket === "media" &&
+        (entry.key === cleanup1.storageKey || entry.key === cleanup2.storageKey),
+    );
+    expect(deletedStorageCalls.length).toBeGreaterThanOrEqual(2);
   }, 420_000);
 
   it("sauvegarde automatique, révisions, restauration, récupération locale et publication programmée", async () => {
@@ -1062,6 +1195,61 @@ describe.skipIf(!hasLocalHyperdrive)("V3 — IDE rédactionnel (base réelle)", 
     expect(revAfterRestore.status).toBe(200);
     expect(revAfterRestore.body.revisions).toHaveLength(3);
     expect(revAfterRestore.body.revisions[0].contentMd).toBe("Autosave v2");
+
+    // --- Conflit d'édition optimiste (409) et résolution forcée ---
+    const pageAfterRestoreDetail = await api("GET", `/api/admin/pages/${autoPageId}`, {
+      cookie: admin.cookie,
+    });
+    const staleUpdatedAt = pageAfterRestoreDetail.body.page.updatedAt as string;
+    // Laisse passer au moins une milliseconde pour garantir un horodatage distinct
+    // (précision ISO milliseconde côté client).
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const concurrentSave = await api("PATCH", `/api/admin/pages/${autoPageId}`, {
+      cookie: admin.cookie,
+      body: {
+        title: "Page autosave",
+        slug: "page-autosave",
+        contentMd: "Version concurrente",
+        expectedUpdatedAt: staleUpdatedAt,
+      },
+    });
+    expect(concurrentSave.status).toBe(200);
+    expect(concurrentSave.body.page.contentMd).toBe("Version concurrente");
+    expect(concurrentSave.body.page.updatedAt).not.toBe(staleUpdatedAt);
+
+    const conflictSave = await api("PATCH", `/api/admin/pages/${autoPageId}`, {
+      cookie: admin.cookie,
+      body: {
+        title: "Page autosave",
+        slug: "page-autosave",
+        contentMd: "Version fondée sur une lecture dépassée",
+        expectedUpdatedAt: staleUpdatedAt,
+      },
+    });
+    expect(conflictSave.status).toBe(409);
+    expect(conflictSave.body.error).toBe("edit_conflict");
+    expect(conflictSave.body.details.currentUpdatedAt).toBe(
+      concurrentSave.body.page.updatedAt,
+    );
+
+    // L'écrasement explicite (sans expectedUpdatedAt) est accepté.
+    const forcedSave = await api("PATCH", `/api/admin/pages/${autoPageId}`, {
+      cookie: admin.cookie,
+      body: {
+        title: "Page autosave",
+        slug: "page-autosave",
+        contentMd: "Version forcée après conflit",
+      },
+    });
+    expect(forcedSave.status).toBe(200);
+    expect(forcedSave.body.page.contentMd).toBe("Version forcée après conflit");
+
+    // Une date attendue invalide est refusée.
+    const invalidExpected = await api("PATCH", `/api/admin/pages/${autoPageId}`, {
+      cookie: admin.cookie,
+      body: { expectedUpdatedAt: "pas-une-date" },
+    });
+    expect(invalidExpected.status).toBe(400);
 
     // Même logique d'historique pour les articles.
     const articleForRevisions = await api("GET", `/api/admin/articles/${article1Id}`, {

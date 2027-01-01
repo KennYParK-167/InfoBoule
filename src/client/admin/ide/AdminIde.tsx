@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,7 +14,7 @@ import type {
   IdeTreePayload,
   TagItem,
 } from "@shared/types";
-import { apiDelete, apiGet, apiPatch, apiPost, errorMessage } from "../../lib/api";
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, errorMessage } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { useToast } from "../../lib/toast";
 import { AccessBadge, ErrorBox, Loading, StatusBadge } from "../../components/ui";
@@ -82,6 +83,8 @@ import {
   type IdePageData,
   type IdeRecentItem,
   type IdeTab,
+  type LocalBackupEntry,
+  type SavePayloadOptions,
   type IdeTechnologyData,
 } from "./ideModel";
 
@@ -130,7 +133,11 @@ function normalizeForSave(kind: IdeKind, data: unknown): IdeData {
   return data as IdeData;
 }
 
-function buildSavePayload(kind: IdeKind, data: unknown): Record<string, unknown> | string {
+function buildSavePayload(
+  kind: IdeKind,
+  data: unknown,
+  options?: SavePayloadOptions,
+): Record<string, unknown> | string {
   if (kind === "page") {
     const d = data as IdePageData;
     if (!d.title.trim()) return "Le titre est obligatoire.";
@@ -144,6 +151,7 @@ function buildSavePayload(kind: IdeKind, data: unknown): Record<string, unknown>
       sortOrder: d.sortOrder,
       chapterId: d.chapterId,
       scheduledAt: toApiScheduledAt(d.scheduledAt),
+      ...(!options?.force && d.updatedAt ? { expectedUpdatedAt: d.updatedAt } : {}),
     };
   }
   if (kind === "article") {
@@ -161,6 +169,7 @@ function buildSavePayload(kind: IdeKind, data: unknown): Record<string, unknown>
       categoryIds: d.categoryIds,
       tagIds: d.tagIds,
       scheduledAt: toApiScheduledAt(d.scheduledAt),
+      ...(!options?.force && d.updatedAt ? { expectedUpdatedAt: d.updatedAt } : {}),
     };
   }
   if (kind === "chapter") {
@@ -206,8 +215,9 @@ export function AdminIde() {
   const { notify } = useToast();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const tabsRef = useRef<IdeTab[]>([]);
-  const busyRef = useRef<Set<string>>(new Set());
   const hydratingRef = useRef<Set<string>>(new Set());
+  const saveQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const retryTimersRef = useRef<Map<string, number>>(new Map());
 
   const treeQuery = useQuery({
     queryKey: ["ide-tree"],
@@ -235,6 +245,7 @@ export function AdminIde() {
   const [rightPanel, setRightPanel] = useState<"properties" | "media" | "history" | "recent">("properties");
 
   const [recent, setRecent] = useState<IdeRecentItem[]>(() => loadRecent());
+  const [backups, setBackups] = useState<Record<string, LocalBackupEntry>>(() => loadBackups());
   const [quickOpen, setQuickOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -342,6 +353,16 @@ export function AdminIde() {
     }
   };
 
+  const refreshBackups = () => setBackups(loadBackups());
+
+  const clearRetryTimer = (key: string) => {
+    const timer = retryTimersRef.current.get(key);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      retryTimersRef.current.delete(key);
+    }
+  };
+
   const setRecentAndPersist = (updater: (current: IdeRecentItem[]) => IdeRecentItem[]) => {
     setRecent((current) => {
       const next = updater(current);
@@ -361,10 +382,14 @@ export function AdminIde() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       for (const tab of tabs) {
-        if (tab.loading || tab.error || tab.recovery) continue;
+        if (tab.loading || tab.error) continue;
+        // Une sauvegarde locale proposée à la récupération ne doit pas être
+        // écrasée ni supprimée tant que l'utilisateur n'a pas tranché.
+        if (tab.recovery) continue;
         if (isDirty(tab)) saveBackup(tab.key, tab.data);
         else removeBackup(tab.key);
       }
+      refreshBackups();
     }, 350);
     return () => window.clearTimeout(timer);
   }, [tabs]);
@@ -379,6 +404,25 @@ export function AdminIde() {
     };
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, []);
+
+  useEffect(() => {
+    const timers = retryTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  // Quitte l'IDE par navigation interne : conserve les modifications en cours
+  // dans localStorage avant que le composant ne soit démonté.
+  useEffect(() => {
+    return () => {
+      for (const tab of tabsRef.current) {
+        if (tab.loading || tab.error || tab.recovery) continue;
+        if (isDirty(tab)) saveBackup(tab.key, tab.data);
+      }
+    };
   }, []);
 
   // --- Onglets -----------------------------------------------------------
@@ -402,6 +446,8 @@ export function AdminIde() {
     error: options.error ?? null,
     saveState: "idle",
     saveError: null,
+    saveErrorCode: null,
+    conflict: null,
     savedAt: null,
     recovery: null,
   });
@@ -411,6 +457,7 @@ export function AdminIde() {
     if (!backup) return;
     if (snapshot(kind, backup.data) === snapshot(kind, data)) {
       removeBackup(key);
+      refreshBackups();
       return;
     }
     patchTab(key, (tab) => ({
@@ -449,6 +496,7 @@ export function AdminIde() {
           recovery = { data: backup.data, backupAt: backup.savedAt };
         } else {
           removeBackup(key);
+          refreshBackups();
         }
       }
       patchTab(key, (tab) => ({
@@ -461,6 +509,8 @@ export function AdminIde() {
         recovery,
         saveState: "idle",
         saveError: null,
+        saveErrorCode: null,
+        conflict: null,
       }));
       updateRecentTitle(key, title);
       if (kind !== "page" && kind !== "article") revealInTree(kind, id, getTree());
@@ -499,21 +549,47 @@ export function AdminIde() {
     }
   };
 
+  const activateTab = (tab: IdeTab) => {
+    setActiveKey(tab.key);
+    setSelected({ kind: tab.kind, id: tab.id });
+    revealInTree(tab.kind, tab.id, getTree());
+  };
+
+  const openAdjacentTab = (fromKey: string, offset: number) => {
+    const list = tabsRef.current;
+    const index = list.findIndex((tab) => tab.key === fromKey);
+    if (index < 0) return;
+    const next = list[Math.min(list.length - 1, Math.max(0, index + offset))];
+    if (next) activateTab(next);
+  };
+
   const closeTab = (key: string) => {
     const list = tabsRef.current;
     const tab = list.find((item) => item.key === key);
     if (!tab) return;
-    if (!tab.loading && !tab.error && isDirty(tab)) {
-      if (!window.confirm(`Fermer « ${tabLabel(tab)} » sans enregistrer les modifications ?`)) return;
+    const dirty = !tab.loading && !tab.error && isDirty(tab);
+    if (dirty) {
+      if (
+        !window.confirm(
+          `Fermer « ${tabLabel(tab)} » sans enregistrer les modifications ? Une sauvegarde locale sera conservée et pourra être récupérée à la réouverture.`,
+        )
+      ) {
+        return;
+      }
+      // La sauvegarde locale est volontairement conservée pour éviter toute perte.
+      saveBackup(key, tab.data);
+    } else if (!tab.recovery) {
+      removeBackup(key);
     }
-    removeBackup(key);
-    if (busyRef.current.has(key)) busyRef.current.delete(key);
+    refreshBackups();
+    clearRetryTimer(key);
     const index = list.findIndex((item) => item.key === key);
     const next = list.filter((item) => item.key !== key);
     setTabs(next);
     if (activeKey === key) {
       const replacement = next[Math.min(index, next.length - 1)] ?? null;
       setActiveKey(replacement?.key ?? null);
+      if (replacement) setSelected({ kind: replacement.kind, id: replacement.id });
     }
   };
 
@@ -648,80 +724,80 @@ export function AdminIde() {
     return (await apiPatch<Record<string, unknown>>(`/admin/technologies/${id}`, body)) as Record<string, unknown>;
   };
 
-  // --- Sauvegarde automatique -------------------------------------------
-  const autoSaveTab = async (key: string) => {
+  // --- Sauvegarde automatique et explicite ------------------------------
+  const performSave = async (
+    key: string,
+    mode: "auto" | "manual",
+    options?: SavePayloadOptions,
+  ): Promise<void> => {
     const tab = tabsRef.current.find((item) => item.key === key);
-    if (!tab || tab.loading || tab.error || busyRef.current.has(key)) return;
-    const built = buildAutoPayload(tab.kind, tab.data);
-    if (!built.valid) return;
-    busyRef.current.add(key);
-    patchTab(key, (current) => ({ ...current, saveState: "saving", saveError: null }));
-    try {
-      const response = await patchTabApi(tab.kind, tab.id, built.body);
-      let newSaved: import("./ideModel").IdeData;
-      if (tab.kind === "page" && response.page) {
-        newSaved = pageDataFromDetail(response.page as AdminPageDetail);
-      } else if (tab.kind === "article" && response.article) {
-        newSaved = articleDataFromDetail(response.article as AdminArticleDetail);
-      } else {
-        const current = tabsRef.current.find((item) => item.key === key) ?? tab;
-        newSaved = applyAutoPayload(tab.kind, current.saved, built.body);
-      }
-      patchTab(key, (current) => ({
-        ...current,
-        saved: newSaved,
-        saveState: "saved",
-        saveError: null,
-        savedAt: Date.now(),
-      }));
-      updateTreeCache(tab.kind, tab.id, newSaved);
-      updateRecentTitle(key, dataTitle(tab.kind, newSaved));
-      if (tab.kind === "page" || tab.kind === "article") {
-        void queryClient.invalidateQueries({ queryKey: ["ide-revisions", tab.kind, tab.id] });
-      }
-    } catch (err) {
-      patchTab(key, (current) => ({
-        ...current,
-        saveState: "error",
-        saveError: errorMessage(err),
-      }));
-    } finally {
-      busyRef.current.delete(key);
+    if (!tab || tab.loading || tab.error) return;
+    if (mode === "auto") {
+      if (tab.saveState === "conflict" && !options?.force) return;
+      if (!isDirty(tab) && !options?.force) return;
     }
-  };
-
-  useEffect(() => {
-    if (!activeKey) return;
-    const tab = tabsRef.current.find((item) => item.key === activeKey);
-    if (!tab || tab.loading || tab.error || tab.saveState === "error") return;
-    if (busyRef.current.has(tab.key)) return;
-    const payload = buildAutoPayload(tab.kind, tab.data);
-    if (!payload.valid) return;
-    const savedPayload = buildAutoPayload(tab.kind, tab.saved);
-    if (!savedPayload.valid) return;
-    if (autoBodyForCompare(payload.body) === autoBodyForCompare(savedPayload.body)) return;
-    const key = tab.key;
-    const timer = window.setTimeout(() => {
-      void autoSaveTab(key);
-    }, 1400);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey, tabs]);
-
-  // --- Sauvegarde explicite ---------------------------------------------
-  const saveTab = async (key: string) => {
-    const tab = tabsRef.current.find((item) => item.key === key);
-    if (!tab || tab.loading || tab.error || busyRef.current.has(key)) return;
-    const payload = buildSavePayload(tab.kind, tab.data);
-    if (typeof payload === "string") {
-      patchTab(key, (current) => ({ ...current, saveState: "error", saveError: payload }));
-      notify(payload, "error");
-      return;
+    let body: Record<string, unknown>;
+    if (mode === "auto") {
+      const built = buildAutoPayload(tab.kind, tab.data, options);
+      if (!built.valid) return;
+      body = built.body;
+    } else {
+      const payload = buildSavePayload(tab.kind, tab.data, options);
+      if (typeof payload === "string") {
+        patchTab(key, (current) => ({ ...current, saveState: "error", saveError: payload }));
+        notify(payload, "error");
+        return;
+      }
+      body = payload;
     }
-    busyRef.current.add(key);
-    patchTab(key, (current) => ({ ...current, saveState: "saving", saveError: null }));
+    clearRetryTimer(key);
+    patchTab(key, (current) => ({
+      ...current,
+      saveState: "saving",
+      saveError: null,
+      saveErrorCode: null,
+    }));
     try {
-      const response = await patchTabApi(tab.kind, tab.id, payload);
+      const response = await patchTabApi(tab.kind, tab.id, body);
+      if (mode === "auto") {
+        let newSaved: import("./ideModel").IdeData;
+        if (tab.kind === "page" && response.page) {
+          newSaved = pageDataFromDetail(response.page as AdminPageDetail);
+        } else if (tab.kind === "article" && response.article) {
+          newSaved = articleDataFromDetail(response.article as AdminArticleDetail);
+        } else {
+          const current = tabsRef.current.find((item) => item.key === key) ?? tab;
+          newSaved = applyAutoPayload(tab.kind, current.saved, body);
+        }
+        patchTab(key, (current) => {
+          const unchanged = snapshot(current.kind, current.data) === snapshot(tab.kind, tab.data);
+          let nextData = current.data;
+          if (unchanged) {
+            nextData = newSaved;
+          } else if (current.kind === "page" || current.kind === "article") {
+            const updatedAt = (newSaved as { updatedAt?: string }).updatedAt;
+            if (updatedAt) {
+              nextData = { ...current.data, updatedAt } as import("./ideModel").IdeData;
+            }
+          }
+          return {
+            ...current,
+            data: nextData,
+            saved: newSaved,
+            saveState: "saved",
+            saveError: null,
+            saveErrorCode: null,
+            conflict: null,
+            savedAt: Date.now(),
+          };
+        });
+        updateTreeCache(tab.kind, tab.id, newSaved);
+        updateRecentTitle(key, dataTitle(tab.kind, newSaved));
+        if (tab.kind === "page" || tab.kind === "article") {
+          void queryClient.invalidateQueries({ queryKey: ["ide-revisions", tab.kind, tab.id] });
+        }
+        return;
+      }
       let updated: import("./ideModel").IdeData;
       if (tab.kind === "page" && response.page) {
         updated = pageDataFromDetail(response.page as AdminPageDetail);
@@ -730,17 +806,36 @@ export function AdminIde() {
       } else {
         updated = normalizeForSave(tab.kind, tab.data);
       }
+      clearRetryTimer(key);
       removeBackup(key);
-      patchTab(key, (current) => ({
-        ...current,
-        title: dataTitle(tab.kind, updated),
-        data: updated,
-        saved: updated,
-        recovery: null,
-        saveState: "saved",
-        saveError: null,
-        savedAt: Date.now(),
-      }));
+      refreshBackups();
+      patchTab(key, (current) => {
+        const unchanged = snapshot(current.kind, current.data) === snapshot(tab.kind, tab.data);
+        let nextData = updated;
+        if (!unchanged) {
+          if (current.kind === "page" || current.kind === "article") {
+            const updatedAt = (updated as { updatedAt?: string }).updatedAt;
+            nextData = updatedAt
+              ? ({ ...current.data, updatedAt } as import("./ideModel").IdeData)
+              : current.data;
+          } else {
+            nextData = current.data;
+          }
+        }
+        return {
+          ...current,
+          title:
+            dataTitle(current.kind, unchanged ? updated : current.data) || current.title,
+          data: nextData,
+          saved: updated,
+          recovery: null,
+          saveState: "saved",
+          saveError: null,
+          saveErrorCode: null,
+          conflict: null,
+          savedAt: Date.now(),
+        };
+      });
       updateTreeCache(tab.kind, tab.id, updated);
       updateRecentTitle(key, dataTitle(tab.kind, updated));
       invalidateTree();
@@ -752,24 +847,100 @@ export function AdminIde() {
         (updated as IdePageData | IdeArticleData).status === "published";
       notify(published ? "Contenu enregistré et publié." : "Contenu enregistré.", "success");
     } catch (err) {
+      if (err instanceof ApiError && err.code === "edit_conflict") {
+        const details = err.details as { currentUpdatedAt?: string | null } | null | undefined;
+        patchTab(key, (current) => ({
+          ...current,
+          saveState: "conflict",
+          saveError: errorMessage(err),
+          saveErrorCode: err.code,
+          conflict: { serverUpdatedAt: details?.currentUpdatedAt ?? null },
+        }));
+        notify(
+          "Conflit de modification : ce contenu a changé sur le serveur. Choisissez de recharger la version serveur ou d'écraser avec vos modifications.",
+          "error",
+        );
+        return;
+      }
+      const message = errorMessage(err);
+      const retryable =
+        err instanceof ApiError && (err.code === "network_error" || err.status >= 500);
+      const finalMessage = retryable
+        ? `${message} Nouvelle tentative automatique dans quelques secondes.`
+        : message;
       patchTab(key, (current) => ({
         ...current,
         saveState: "error",
-        saveError: errorMessage(err),
+        saveError: finalMessage,
+        saveErrorCode: err instanceof ApiError ? err.code : null,
       }));
-      notify(errorMessage(err), "error");
-    } finally {
-      busyRef.current.delete(key);
+      if (retryable) {
+        clearRetryTimer(key);
+        const timer = window.setTimeout(() => {
+          retryTimersRef.current.delete(key);
+          void queueSave(key, mode, options);
+        }, 5000);
+        retryTimersRef.current.set(key, timer);
+      }
+      if (mode === "manual") notify(message, "error");
     }
   };
+
+  const queueSave = (
+    key: string,
+    mode: "auto" | "manual",
+    options?: SavePayloadOptions,
+  ): Promise<void> => {
+    const previous = saveQueuesRef.current.get(key) ?? Promise.resolve();
+    const task = previous
+      .catch(() => undefined)
+      .then(() => performSave(key, mode, options));
+    saveQueuesRef.current.set(key, task);
+    void task
+      .finally(() => {
+        if (saveQueuesRef.current.get(key) === task) saveQueuesRef.current.delete(key);
+      })
+      .catch(() => undefined);
+    return task;
+  };
+
+  useEffect(() => {
+    const keys: string[] = [];
+    for (const tab of tabs) {
+      if (tab.loading || tab.error) continue;
+      if (
+        tab.saveState === "saving" ||
+        tab.saveState === "error" ||
+        tab.saveState === "conflict"
+      ) {
+        continue;
+      }
+      const payload = buildAutoPayload(tab.kind, tab.data);
+      if (!payload.valid) continue;
+      const savedPayload = buildAutoPayload(tab.kind, tab.saved);
+      if (!savedPayload.valid) continue;
+      if (autoBodyForCompare(payload.body) === autoBodyForCompare(savedPayload.body)) continue;
+      keys.push(tab.key);
+    }
+    if (keys.length === 0) return;
+    const timer = window.setTimeout(() => {
+      for (const key of keys) void queueSave(key, "auto");
+    }, 1400);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs]);
+
+  const saveTab = (key: string, options?: SavePayloadOptions) =>
+    queueSave(key, "manual", options);
 
   // --- Édition du document actif ----------------------------------------
   const updateTabData = (key: string, updater: (data: import("./ideModel").IdeData) => import("./ideModel").IdeData) => {
     patchTab(key, (tab) => ({
       ...tab,
       data: updater(tab.data),
-      saveState: tab.saveState === "saving" ? tab.saveState : "idle",
-      saveError: null,
+      saveState:
+        tab.saveState === "saving" || tab.saveState === "conflict" ? tab.saveState : "idle",
+      saveError: tab.saveState === "conflict" ? tab.saveError : null,
     }));
   };
 
@@ -794,8 +965,9 @@ export function AdminIde() {
       return {
         ...tab,
         data: { ...data, contentMd: nextContent },
-        saveState: tab.saveState === "saving" ? tab.saveState : "idle",
-        saveError: null,
+        saveState:
+          tab.saveState === "saving" || tab.saveState === "conflict" ? tab.saveState : "idle",
+        saveError: tab.saveState === "conflict" ? tab.saveError : null,
       };
     });
     window.requestAnimationFrame(() => {
@@ -817,14 +989,56 @@ export function AdminIde() {
       recovery: null,
       saveState: "idle",
       saveError: null,
+      saveErrorCode: null,
+      conflict: null,
     }));
     saveBackup(key, data);
+    refreshBackups();
     notify("Modifications locales récupérées. Elles seront enregistrées automatiquement.", "success");
   };
 
   const ignoreRecovery = (key: string) => {
     removeBackup(key);
+    refreshBackups();
     patchTab(key, (current) => ({ ...current, recovery: null }));
+  };
+
+  const reloadTabFromServer = async (key: string) => {
+    const tab = tabsRef.current.find((item) => item.key === key);
+    if (!tab) return;
+    if (
+      !window.confirm(
+        `Recharger « ${tabLabel(tab)} » depuis le serveur ? Les modifications locales non enregistrées de cet onglet seront abandonnées.`,
+      )
+    ) {
+      return;
+    }
+    clearRetryTimer(key);
+    removeBackup(key);
+    refreshBackups();
+    if (tab.kind === "page" || tab.kind === "article") {
+      await hydrateTab(tab.kind, tab.id);
+      return;
+    }
+    const tree = getTree();
+    const node = tree ? nodeData(tab.kind, tab.id, tree) : null;
+    if (!node) {
+      notify("Document introuvable dans l'arborescence.", "error");
+      return;
+    }
+    patchTab(key, (current) => ({
+      ...current,
+      title: node.title,
+      data: node.data,
+      saved: node.data,
+      loading: false,
+      error: null,
+      recovery: null,
+      saveState: "idle",
+      saveError: null,
+      saveErrorCode: null,
+      conflict: null,
+    }));
   };
 
   // --- Actions explorateur ----------------------------------------------
@@ -907,6 +1121,7 @@ export function AdminIde() {
     try {
       const { kind, id } = renameState;
       const payload = kind === "technology" ? { name: title.trim(), slug: slug.trim() } : { title: title.trim(), slug: slug.trim() };
+      let serverUpdatedAt: string | undefined;
       if (kind === "technology") {
         await apiPatch(`/admin/technologies/${id}`, payload);
       } else if (kind === "documentation") {
@@ -914,9 +1129,11 @@ export function AdminIde() {
       } else if (kind === "chapter") {
         await apiPatch(`/admin/chapters/${id}`, payload);
       } else if (kind === "page") {
-        await apiPatch(`/admin/pages/${id}`, payload);
+        const response = await apiPatch<{ page: AdminPageDetail }>(`/admin/pages/${id}`, payload);
+        serverUpdatedAt = response.page.updatedAt;
       } else {
-        await apiPatch(`/admin/articles/${id}`, payload);
+        const response = await apiPatch<{ article: AdminArticleDetail }>(`/admin/articles/${id}`, payload);
+        serverUpdatedAt = response.article.updatedAt;
       }
       const key = tabKey(kind, id);
       patchTab(key, (tab) => {
@@ -925,8 +1142,18 @@ export function AdminIde() {
           const saved = { ...(tab.saved as IdeTechnologyData), name: title.trim(), slug: slug.trim() };
           return { ...tab, title: title.trim(), data, saved };
         }
-        const data = { ...(tab.data as IdeData & { title: string; slug: string }), title: title.trim(), slug: slug.trim() };
-        const saved = { ...(tab.saved as IdeData & { title: string; slug: string }), title: title.trim(), slug: slug.trim() };
+        const data = {
+          ...(tab.data as IdeData & { title: string; slug: string }),
+          title: title.trim(),
+          slug: slug.trim(),
+          ...(serverUpdatedAt ? { updatedAt: serverUpdatedAt } : {}),
+        };
+        const saved = {
+          ...(tab.saved as IdeData & { title: string; slug: string }),
+          title: title.trim(),
+          slug: slug.trim(),
+          ...(serverUpdatedAt ? { updatedAt: serverUpdatedAt } : {}),
+        };
         return { ...tab, title: title.trim(), data, saved };
       });
       setRenameState(null);
@@ -958,9 +1185,17 @@ export function AdminIde() {
     setMoveError(null);
     try {
       const { kind, id } = moveState;
-      if (kind === "page") await apiPatch(`/admin/pages/${id}`, { chapterId: parentId });
-      else if (kind === "chapter") await apiPatch(`/admin/chapters/${id}`, { documentationId: parentId });
-      else await apiPatch(`/admin/documentations/${id}`, { technologyId: parentId });
+      let serverUpdatedAt: string | undefined;
+      if (kind === "page") {
+        const response = await apiPatch<{ page: AdminPageDetail }>(`/admin/pages/${id}`, {
+          chapterId: parentId,
+        });
+        serverUpdatedAt = response.page.updatedAt;
+      } else if (kind === "chapter") {
+        await apiPatch(`/admin/chapters/${id}`, { documentationId: parentId });
+      } else {
+        await apiPatch(`/admin/documentations/${id}`, { technologyId: parentId });
+      }
       const key = tabKey(kind, id);
       const tree = getTree();
       patchTab(key, (tab) => {
@@ -969,6 +1204,7 @@ export function AdminIde() {
           const applyMove = (current: IdePageData): IdePageData => ({
             ...current,
             chapterId: parentId,
+            ...(serverUpdatedAt ? { updatedAt: serverUpdatedAt } : {}),
             ...(found
               ? {
                   documentationId: found.doc.id,
@@ -1057,15 +1293,23 @@ export function AdminIde() {
       const tree = getTree();
       const keysToClose = tree ? descendantTabKeys(tree, kind, id) : [tabKey(kind, id)];
       for (const key of keysToClose) {
+        clearRetryTimer(key);
         removeBackup(key);
-        if (busyRef.current.has(key)) busyRef.current.delete(key);
       }
+      refreshBackups();
       const remaining = tabsRef.current.filter((tab) => !keysToClose.includes(tab.key));
       setTabs(remaining);
       if (activeKey && keysToClose.includes(activeKey)) {
         setActiveKey(remaining[0]?.key ?? null);
+        if (remaining[0]) setSelected({ kind: remaining[0].kind, id: remaining[0].id });
       }
-      if (selected && selected.kind === kind && selected.id === id) setSelected(null);
+      if (
+        selected &&
+        (keysToClose.includes(tabKey(selected.kind, selected.id)) ||
+          (selected.kind === kind && selected.id === id))
+      ) {
+        setSelected(null);
+      }
       setDeleteState(null);
       notify(`${KIND_LABELS[kind]} supprimé${kind === "page" || kind === "technology" ? "e" : ""}.`, "success");
       invalidateTree();
@@ -1180,7 +1424,9 @@ export function AdminIde() {
   ) => {
     const updated = type === "page" ? pageDataFromDetail(detail as AdminPageDetail) : articleDataFromDetail(detail as AdminArticleDetail);
     const key = tabKey(type, detail.id);
+    clearRetryTimer(key);
     removeBackup(key);
+    refreshBackups();
     patchTab(key, (tab) => ({
       ...tab,
       title: dataTitle(type, updated),
@@ -1191,6 +1437,8 @@ export function AdminIde() {
       recovery: null,
       saveState: "saved",
       saveError: null,
+      saveErrorCode: null,
+      conflict: null,
       savedAt: Date.now(),
     }));
     updateTreeCache(type, detail.id, updated);
@@ -1226,6 +1474,7 @@ export function AdminIde() {
         return;
       }
       if (mod && key === "b") {
+        if (inField && target?.closest(".ide-editor")) return;
         event.preventDefault();
         setLeftVisible((value) => !value);
         return;
@@ -1270,6 +1519,82 @@ export function AdminIde() {
     window.addEventListener("pointerup", onUp);
   };
 
+  const resizePanelBy = (side: "left" | "right", delta: number) => {
+    if (side === "left") {
+      setLeftWidth((current) => {
+        const next = clamp(current + delta, 180, 520);
+        storageSet("panel.leftWidth", next);
+        return next;
+      });
+    } else {
+      setRightWidth((current) => {
+        const next = clamp(current - delta, 240, 640);
+        storageSet("panel.rightWidth", next);
+        return next;
+      });
+    }
+  };
+
+  const onResizerKeyDown = (side: "left" | "right") => (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      resizePanelBy(side, -16);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      resizePanelBy(side, 16);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      if (side === "left") {
+        setLeftWidth(180);
+        storageSet("panel.leftWidth", 180);
+      } else {
+        setRightWidth(640);
+        storageSet("panel.rightWidth", 640);
+      }
+    } else if (event.key === "End") {
+      event.preventDefault();
+      if (side === "left") {
+        setLeftWidth(520);
+        storageSet("panel.leftWidth", 520);
+      } else {
+        setRightWidth(240);
+        storageSet("panel.rightWidth", 240);
+      }
+    }
+  };
+
+  const onPanelTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const tabsList: Array<"properties" | "media" | "history" | "recent"> = [
+      "properties",
+      "media",
+      "history",
+      "recent",
+    ];
+    const current = tabsList.indexOf(rightPanel);
+    let next = current;
+    if (event.key === "ArrowRight") next = (current + 1) % tabsList.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + tabsList.length) % tabsList.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabsList.length - 1;
+    else return;
+    event.preventDefault();
+    const nextPanel = tabsList[next]!;
+    setRightPanel(nextPanel);
+    const parent = event.currentTarget.parentElement;
+    const buttons = parent?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons?.[next]?.focus();
+  };
+
+  const resetPanelWidth = (side: "left" | "right") => () => {
+    if (side === "left") {
+      setLeftWidth(290);
+      storageSet("panel.leftWidth", 290);
+    } else {
+      setRightWidth(340);
+      storageSet("panel.rightWidth", 340);
+    }
+  };
+
   // --- Rendu -------------------------------------------------------------
   const activeDirty = activeTab ? !activeTab.loading && !activeTab.error && isDirty(activeTab) : false;
   const activeAuto = activeTab ? buildAutoPayload(activeTab.kind, activeTab.data) : null;
@@ -1294,7 +1619,13 @@ export function AdminIde() {
     return "Technologie";
   })();
 
-  const backups = loadBackups();
+  const deleteUnsavedCount =
+    deleteState && treeQuery.data
+      ? descendantTabKeys(treeQuery.data, deleteState.kind, deleteState.id).filter((key) => {
+          const tab = tabs.find((item) => item.key === key);
+          return Boolean(tab && !tab.loading && !tab.error && isDirty(tab));
+        }).length
+      : 0;
 
   return (
     <div className="ide-root">
@@ -1384,9 +1715,16 @@ export function AdminIde() {
             <div
               className="ide-resizer"
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
               aria-label="Redimensionner l'explorateur"
+              aria-valuemin={180}
+              aria-valuemax={520}
+              aria-valuenow={Math.round(leftWidth)}
+              title="Glisser ou utiliser les flèches pour redimensionner ; double-clic pour réinitialiser"
               onPointerDown={startResize("left")}
+              onKeyDown={onResizerKeyDown("left")}
+              onDoubleClick={resetPanelWidth("left")}
             />
           </>
         )}
@@ -1394,22 +1732,39 @@ export function AdminIde() {
         <section className="ide-center" aria-label="Zone d'édition">
           <div className="ide-tabs" role="tablist" aria-label="Documents ouverts">
             {tabs.length === 0 && <span className="ide-tabs-empty small muted">Aucun document ouvert</span>}
-            {tabs.map((tab) => {
+            {tabs.map((tab, tabIndex) => {
               const label = tabLabel(tab);
               const dirty = !tab.loading && !tab.error && isDirty(tab);
               return (
                 <div
                   key={tab.key}
+                  id={`ide-tab-${tabIndex}`}
                   role="tab"
                   aria-selected={tab.key === activeKey}
-                  tabIndex={0}
+                  aria-controls="ide-document-panel"
+                  tabIndex={tab.key === activeKey ? 0 : -1}
                   className={`ide-tab${tab.key === activeKey ? " is-active" : ""}`}
                   title={label}
-                  onClick={() => setActiveKey(tab.key)}
+                  onClick={() => activateTab(tab)}
                   onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      setActiveKey(tab.key);
+                      activateTab(tab);
+                    } else if (event.key === "ArrowRight") {
+                      event.preventDefault();
+                      openAdjacentTab(tab.key, 1);
+                    } else if (event.key === "ArrowLeft") {
+                      event.preventDefault();
+                      openAdjacentTab(tab.key, -1);
+                    } else if (event.key === "Home") {
+                      event.preventDefault();
+                      const first = tabsRef.current[0];
+                      if (first) activateTab(first);
+                    } else if (event.key === "End") {
+                      event.preventDefault();
+                      const last = tabsRef.current[tabsRef.current.length - 1];
+                      if (last) activateTab(last);
                     }
                   }}
                   onAuxClick={(event) => {
@@ -1457,7 +1812,12 @@ export function AdminIde() {
             })}
           </div>
 
-          <div className="ide-center-body">
+          <div
+            className="ide-center-body"
+            id="ide-document-panel"
+            role="tabpanel"
+            aria-label={activeTab ? tabLabel(activeTab) : "Document"}
+          >
             {!activeTab && (
               <div className="ide-welcome">
                 <div className="ide-welcome-mark">
@@ -1519,17 +1879,20 @@ export function AdminIde() {
                     <p className="ide-panel-subtitle">Raccourcis</p>
                     <ul className="ide-welcome-shortcuts">
                       <li>
-                        <kbd>Ctrl/Cmd+S</kbd> enregistrer et publier
+                        <kbd>Ctrl/Cmd+S</kbd> enregistrer l'onglet actif
                       </li>
                       <li>
                         <kbd>Ctrl/Cmd+P</kbd> ouverture rapide
                       </li>
                       <li>
+                        <kbd>Ctrl/Cmd+W</kbd> fermer l'onglet actif
+                      </li>
+                      <li>
                         <kbd>F2</kbd> renommer l'élément sélectionné
                       </li>
                       <li>
-                        <kbd>Ctrl/Cmd+S</kbd> pendant la rédaction : sauvegarde automatique après
-                        1,4 s d'inactivité
+                        Tous les onglets modifiés sont sauvegardés automatiquement après 1,4 s
+                        d'inactivité.
                       </li>
                     </ul>
                   </div>
@@ -1584,14 +1947,17 @@ export function AdminIde() {
                       {activeTab.loading && <span className="small muted">Chargement…</span>}
                       {!activeTab.loading && activeTab.error && <span className="form-error">Erreur</span>}
                       {!activeTab.loading && !activeTab.error && activeTab.saveState === "saving" && (
-                        <span className="small muted">Enregistrement automatique…</span>
+                        <span className="small muted">Enregistrement…</span>
+                      )}
+                      {!activeTab.loading && !activeTab.error && activeTab.saveState === "conflict" && (
+                        <span className="form-error">Conflit de modification</span>
                       )}
                       {!activeTab.loading && !activeTab.error && activeTab.saveState === "error" && (
                         <span className="form-error" title={activeTab.saveError ?? undefined}>
                           Échec de l'enregistrement
                         </span>
                       )}
-                      {!activeTab.loading && !activeTab.error && activeDirty && activeTab.saveState !== "saving" && (
+                      {!activeTab.loading && !activeTab.error && activeDirty && activeTab.saveState !== "saving" && activeTab.saveState !== "conflict" && (
                         <span className="ide-unsaved-flag">● Non enregistré</span>
                       )}
                       {!activeTab.loading && !activeTab.error && !activeDirty && activeTab.saveState === "saved" && activeTab.savedAt && (
@@ -1615,10 +1981,48 @@ export function AdminIde() {
                       {activeTab.saveState === "saving" ? "Enregistrement…" : "Enregistrer"}
                     </button>
                   </div>
-                  {activeTab.saveError && (
-                    <p className="form-error" role="alert">
-                      {activeTab.saveError}
-                    </p>
+                  {activeTab.saveError && activeTab.saveState === "error" && (
+                    <div className="ide-save-error-banner" role="alert">
+                      <span>{activeTab.saveError}</span>
+                      <button
+                        type="button"
+                        className="button button-sm"
+                        onClick={() => void saveTab(activeTab.key)}
+                      >
+                        Réessayer maintenant
+                      </button>
+                    </div>
+                  )}
+                  {activeTab.conflict && (
+                    <div className="ide-conflict-banner" role="alert">
+                      <div>
+                        <strong>Conflit de modification</strong>
+                        <p className="small muted">
+                          Ce contenu a été modifié sur le serveur
+                          {activeTab.conflict.serverUpdatedAt
+                            ? ` le ${formatDateTime(activeTab.conflict.serverUpdatedAt)}`
+                            : ""}
+                          . Rechargez la version serveur ou écrasez-la avec vos modifications locales.
+                        </p>
+                      </div>
+                      <div className="button-row">
+                        <button
+                          type="button"
+                          className="button button-sm"
+                          onClick={() => void reloadTabFromServer(activeTab.key)}
+                        >
+                          Recharger le serveur
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-danger button-sm"
+                          disabled={activeTab.saveState === "saving"}
+                          onClick={() => void saveTab(activeTab.key, { force: true })}
+                        >
+                          Écraser avec mes modifications
+                        </button>
+                      </div>
+                    </div>
                   )}
                   {activeAutoBlocked && (
                     <p className="ide-autosave-warning">
@@ -1757,18 +2161,27 @@ export function AdminIde() {
             <div
               className="ide-resizer"
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
               aria-label="Redimensionner le panneau contextuel"
+              aria-valuemin={240}
+              aria-valuemax={640}
+              aria-valuenow={Math.round(rightWidth)}
+              title="Glisser ou utiliser les flèches pour redimensionner ; double-clic pour réinitialiser"
               onPointerDown={startResize("right")}
+              onKeyDown={onResizerKeyDown("right")}
+              onDoubleClick={resetPanelWidth("right")}
             />
             <aside className="ide-right" style={{ width: rightWidth }} aria-label="Panneau contextuel">
-              <div className="ide-right-tabs" role="tablist">
+              <div className="ide-right-tabs" role="tablist" aria-label="Panneaux contextuels">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={rightPanel === "properties"}
+                  tabIndex={rightPanel === "properties" ? 0 : -1}
                   className={`ide-right-tab${rightPanel === "properties" ? " is-active" : ""}`}
                   onClick={() => setRightPanel("properties")}
+                  onKeyDown={onPanelTabKeyDown}
                 >
                   Propriétés
                 </button>
@@ -1776,8 +2189,10 @@ export function AdminIde() {
                   type="button"
                   role="tab"
                   aria-selected={rightPanel === "media"}
+                  tabIndex={rightPanel === "media" ? 0 : -1}
                   className={`ide-right-tab${rightPanel === "media" ? " is-active" : ""}`}
                   onClick={() => setRightPanel("media")}
+                  onKeyDown={onPanelTabKeyDown}
                 >
                   Médias
                 </button>
@@ -1785,8 +2200,10 @@ export function AdminIde() {
                   type="button"
                   role="tab"
                   aria-selected={rightPanel === "history"}
+                  tabIndex={rightPanel === "history" ? 0 : -1}
                   className={`ide-right-tab${rightPanel === "history" ? " is-active" : ""}`}
                   onClick={() => setRightPanel("history")}
+                  onKeyDown={onPanelTabKeyDown}
                 >
                   Historique
                 </button>
@@ -1794,8 +2211,10 @@ export function AdminIde() {
                   type="button"
                   role="tab"
                   aria-selected={rightPanel === "recent"}
+                  tabIndex={rightPanel === "recent" ? 0 : -1}
                   className={`ide-right-tab${rightPanel === "recent" ? " is-active" : ""}`}
                   onClick={() => setRightPanel("recent")}
+                  onKeyDown={onPanelTabKeyDown}
                 >
                   Récents
                 </button>
@@ -1953,6 +2372,7 @@ export function AdminIde() {
         title={deleteState?.title ?? ""}
         tree={treeQuery.data}
         id={deleteState?.id ?? ""}
+        unsavedCount={deleteUnsavedCount}
         pending={deletePending}
         error={deleteError}
         onClose={() => setDeleteState(null)}
