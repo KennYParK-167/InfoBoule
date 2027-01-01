@@ -117,3 +117,60 @@ export async function createBenchmarkJpeg(width = 320, height = 240): Promise<Ui
   const encoded = await encodeJpeg(asEncodeInput({ data, width, height }), { quality: 85 });
   return new Uint8Array(encoded);
 }
+
+/** Décode un JPEG en pixels RGBA bruts (WASM jsquash). */
+export async function decodeRawJpeg(bytes: Uint8Array): Promise<RawImage> {
+  const decoded = await decodeJpeg(toArrayBuffer(bytes));
+  return { data: decoded.data, width: decoded.width, height: decoded.height };
+}
+
+/** Encode des pixels RGBA bruts en JPEG baseline. */
+export async function encodeRawJpeg(image: RawImage, quality = 82): Promise<Uint8Array> {
+  const encoded = await encodeJpeg(asEncodeInput(image), {
+    quality,
+    baseline: true,
+    progressive: false,
+    auto_subsample: true,
+  });
+  return new Uint8Array(encoded);
+}
+
+/**
+ * Redimensionne une image RGBA pour que son plus grand côté ne dépasse pas
+ * `maxDimension` (échantillonnage bilinéaire). Retourne l'image d'origine si
+ * elle est déjà assez petite.
+ */
+export function resizeRawImage(image: RawImage, maxDimension: number): RawImage {
+  const longest = Math.max(image.width, image.height);
+  if (longest <= maxDimension) return image;
+  const scale = maxDimension / longest;
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  const out = new Uint8ClampedArray(width * height * 4);
+  const src = image.data;
+  const sw = image.width;
+  const sh = image.height;
+  for (let y = 0; y < height; y += 1) {
+    const sy = Math.min(sh - 1, ((y + 0.5) * sh) / height - 0.5);
+    const y0 = Math.max(0, Math.floor(sy));
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const wy = Math.max(0, Math.min(1, sy - y0));
+    for (let x = 0; x < width; x += 1) {
+      const sx = Math.min(sw - 1, ((x + 0.5) * sw) / width - 0.5);
+      const x0 = Math.max(0, Math.floor(sx));
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const wx = Math.max(0, Math.min(1, sx - x0));
+      const i00 = (y0 * sw + x0) * 4;
+      const i10 = (y0 * sw + x1) * 4;
+      const i01 = (y1 * sw + x0) * 4;
+      const i11 = (y1 * sw + x1) * 4;
+      const o = (y * width + x) * 4;
+      for (let c = 0; c < 4; c += 1) {
+        const top = src[i00 + c]! * (1 - wx) + src[i10 + c]! * wx;
+        const bottom = src[i01 + c]! * (1 - wx) + src[i11 + c]! * wx;
+        out[o + c] = top * (1 - wy) + bottom * wy;
+      }
+    }
+  }
+  return { data: out, width, height };
+}

@@ -87,7 +87,8 @@ function CommentsPanel() {
           {query.data.comments.map((comment) => (
             <li key={comment.id} className="card moderation-item">
               <div className="moderation-meta">
-                <strong>{comment.displayName}</strong> <span className="muted">@{comment.username}</span>
+                <strong>{comment.displayName ?? "Compte supprimé"}</strong>{" "}
+                <span className="muted">{comment.username ? `@${comment.username}` : "—"}</span>
                 {comment.isAnonymous && <span className="badge badge-muted">Anonyme</span>}
                 <StatusBadge status={comment.status} />
                 <span className="muted small">

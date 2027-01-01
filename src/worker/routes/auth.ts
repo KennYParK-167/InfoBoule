@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { z } from "zod";
 import {
+  DELETE_ACCOUNT_CONFIRMATION,
   MIN_AGE_YEARS,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
@@ -15,7 +16,7 @@ import { requireAuth } from "../middleware";
 import { audit } from "../lib/audit";
 import { toBytea } from "../lib/bytea";
 import { generateRecoveryCode, hashRecoveryCode } from "../lib/codes";
-import { ApiError } from "../lib/errors";
+import { ApiError, notFound } from "../lib/errors";
 import { hashPassword, verifyAgainstDummy, verifyPassword } from "../lib/password";
 import {
   assertNoActiveSession,
@@ -30,6 +31,7 @@ import {
   setTwofaPendingCookie,
   TWOFA_COOKIE,
 } from "../lib/session";
+import { storageDelete } from "../lib/storage";
 import { pgError, parseBody } from "../lib/validation";
 import {
   buildOtpAuthUri,
@@ -620,6 +622,135 @@ authRoutes.post("/password", requireAuth, async (c) => {
     });
   });
   clearSessionCookie(c, c.env);
+  return c.json({ ok: true });
+});
+
+// --- Suppression définitive du compte -------------------------------------
+authRoutes.post("/delete-account", requireAuth, async (c) => {
+  const db = c.get("db");
+  const user = c.get("user")!;
+  const body = await parseBody(
+    c,
+    z.object({
+      password: z.string().min(1, "Mot de passe requis.").max(PASSWORD_MAX_LENGTH),
+      confirmation: z.string().trim(),
+      code: z.string().trim().min(4).max(40).optional(),
+    }),
+  );
+  if (body.confirmation !== DELETE_ACCOUNT_CONFIRMATION) {
+    throw new ApiError(
+      400,
+      "confirmation_mismatch",
+      `Saisissez « ${DELETE_ACCOUNT_CONFIRMATION} » pour confirmer la suppression du compte.`,
+    );
+  }
+  const throttleKey = `delete-account:user:${user.id}`;
+  const lock = await getThrottleLock(db, throttleKey);
+  if (lock > 0) {
+    throw new ApiError(429, "rate_limited", retryMessage(lock), { retryAfter: lock });
+  }
+  const failDeletion = async (code: string, message: string): Promise<never> => {
+    const attempt = await registerThrottleAttempt(db, throttleKey, THROTTLE.loginUser);
+    await audit(db, {
+      category: "auth",
+      action: "auth.account_delete_failed",
+      actorUserId: user.id,
+      targetType: "user",
+      targetId: user.id,
+      ipHash: auditIp(c),
+    });
+    if (attempt.locked) {
+      throw new ApiError(429, "rate_limited", retryMessage(attempt.retryAfter), {
+        retryAfter: attempt.retryAfter,
+      });
+    }
+    throw new ApiError(401, code, message);
+  };
+
+  const { rows } = await db.query<{
+    username: string;
+    password_hash: string;
+    avatar_key: string | null;
+    totp_enabled_at: Date | null;
+    totp_secret_enc: string | null;
+  }>(
+    `SELECT username::text AS username, password_hash, avatar_key, totp_enabled_at, totp_secret_enc
+       FROM infoboule.users WHERE id = $1`,
+    [user.id],
+  );
+  const row = rows[0];
+  if (!row) throw notFound("Compte introuvable.");
+  if (!(await verifyPassword(body.password, row.password_hash))) {
+    return failDeletion("invalid_password", "Mot de passe incorrect.");
+  }
+  if (user.role === "admin") {
+    const otherAdmins = await db.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM infoboule.users
+        WHERE role = 'admin' AND account_status = 'active' AND id <> $1`,
+      [user.id],
+    );
+    if ((otherAdmins.rows[0]?.count ?? 0) === 0) {
+      throw new ApiError(
+        409,
+        "last_admin",
+        "Impossible de supprimer le dernier administrateur actif du site.",
+      );
+    }
+  }
+  if (row.totp_enabled_at) {
+    const rawCode = (body.code ?? "").replace(/\s+/g, "");
+    if (!rawCode) {
+      throw new ApiError(400, "code_required", "Code de vérification à deux facteurs requis.");
+    }
+    let verified = false;
+    if (/^\d{6}$/.test(rawCode) && row.totp_secret_enc) {
+      const secret = await decryptTotpSecret(c.env.TOTP_ENCRYPTION_KEY, row.totp_secret_enc);
+      verified = await verifyTotp(secret, rawCode);
+    } else {
+      verified = await consumeRecoveryCode(db, user.id, rawCode);
+    }
+    if (!verified) {
+      return failDeletion("invalid_code", "Code de vérification invalide.");
+    }
+  }
+
+  await withTransaction(db, async () => {
+    if (user.role === "admin") {
+      const admins = await db.query<{ id: string }>(
+        `SELECT id FROM infoboule.users WHERE role = 'admin' AND account_status = 'active' FOR UPDATE`,
+      );
+      if (!admins.rows.some((admin) => admin.id !== user.id)) {
+        throw new ApiError(
+          409,
+          "last_admin",
+          "Impossible de supprimer le dernier administrateur actif du site.",
+        );
+      }
+    }
+    await db.query(
+      `UPDATE infoboule.comments
+          SET status = 'deleted',
+              deleted_at = COALESCE(deleted_at, now()),
+              deleted_by = NULL,
+              body = '[Commentaire supprimé]'
+        WHERE user_id = $1`,
+      [user.id],
+    );
+    await audit(db, {
+      category: "auth",
+      action: "auth.account_deleted",
+      actorUserId: user.id,
+      targetType: "user",
+      targetId: user.id,
+      metadata: { username: row.username },
+      ipHash: auditIp(c),
+    });
+    await clearThrottle(db, throttleKey);
+    await db.query(`DELETE FROM infoboule.users WHERE id = $1`, [user.id]);
+  });
+  if (row.avatar_key) await storageDelete(c.env, "avatars", row.avatar_key);
+  clearSessionCookie(c, c.env);
+  clearTwofaCookie(c, c.env);
   return c.json({ ok: true });
 });
 

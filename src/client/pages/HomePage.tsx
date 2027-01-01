@@ -1,9 +1,20 @@
+import { useState } from "react";
 import { Link } from "react-router";
-import { useQuery } from "@tanstack/react-query";
-import type { HomePayload } from "@shared/types";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  DASHBOARD_WIDGET_LABELS,
+  type DashboardWidgetId,
+} from "@shared/constants";
+import type {
+  DashboardPayload,
+  DashboardWidgetPreference,
+  HomePayload,
+} from "@shared/types";
 import { useAuth } from "../auth";
-import { apiGet } from "../lib/api";
+import { apiGet, errorMessage } from "../lib/api";
 import { formatDate, formatRelative } from "../lib/format";
+import { usePreferences } from "../lib/preferences";
+import { useToast } from "../lib/toast";
 import { AccessBadge, EmptyState, ErrorBox, Loading } from "../components/ui";
 import { BookIcon, FileTextIcon, LayersIcon, SearchIcon } from "../components/icons";
 
@@ -60,37 +71,7 @@ function HomeContent({ data, loggedIn }: { data: HomePayload; loggedIn: boolean 
         ))}
       </section>
 
-      {loggedIn && (
-        <section className="section" aria-labelledby="resume-title">
-          <div className="section-header">
-            <h2 id="resume-title">Reprendre la lecture</h2>
-          </div>
-          {data.resume.length === 0 ? (
-            <EmptyState title="Aucune lecture en cours">
-              Ouvrez une page de documentation ou un article : votre progression apparaîtra ici.
-            </EmptyState>
-          ) : (
-            <ul className="resume-list">
-              {data.resume.map((item) => (
-                <li key={`${item.resourceType}-${item.resourceId}`} className="resume-item">
-                  <div className="resume-info">
-                    <Link to={item.url} className="resume-title">
-                      {item.title}
-                    </Link>
-                    <span className="muted">
-                      {item.resourceType === "page" ? "Documentation" : "Article"} · lu{" "}
-                      {formatRelative(item.lastReadAt)}
-                    </span>
-                  </div>
-                  <div className="resume-progress" aria-hidden="true">
-                    <div style={{ width: `${Math.round((item.progress ?? 0) * 100)}%` }} />
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+      {loggedIn && <DashboardSection />}
 
       <section className="section" aria-labelledby="tech-title">
         <div className="section-header">
@@ -165,5 +146,304 @@ function HomeContent({ data, loggedIn }: { data: HomePayload; loggedIn: boolean 
         </section>
       </div>
     </>
+  );
+}
+
+function DashboardSection() {
+  const queryClient = useQueryClient();
+  const { preferences, savePreferences } = usePreferences();
+  const { notify } = useToast();
+  const [customizing, setCustomizing] = useState(false);
+  const query = useQuery({
+    queryKey: ["dashboard"],
+    queryFn: () => apiGet<DashboardPayload>("/me/dashboard"),
+  });
+
+  const widgets = preferences.dashboard.widgets;
+  const visibleWidgets = widgets.filter((widget) => widget.visible);
+
+  const saveWidgets = async (next: DashboardWidgetPreference[]) => {
+    try {
+      await savePreferences({ dashboard: { widgets: next } });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    } catch (error) {
+      notify(errorMessage(error), "error");
+    }
+  };
+
+  const move = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= widgets.length) return;
+    const next = [...widgets];
+    const [item] = next.splice(index, 1);
+    if (!item) return;
+    next.splice(target, 0, item);
+    void saveWidgets(next);
+  };
+
+  const toggle = (id: DashboardWidgetId) => {
+    void saveWidgets(
+      widgets.map((widget) => (widget.id === id ? { ...widget, visible: !widget.visible } : widget)),
+    );
+  };
+
+  return (
+    <section className="section dashboard-section" aria-labelledby="dashboard-title">
+      <div className="section-header">
+        <h2 id="dashboard-title">Mon tableau de bord</h2>
+        <button
+          type="button"
+          className="button button-sm"
+          onClick={() => setCustomizing((value) => !value)}
+          aria-expanded={customizing}
+        >
+          {customizing ? "Terminer la personnalisation" : "Personnaliser"}
+        </button>
+      </div>
+
+      {customizing && (
+        <div className="card dashboard-customize">
+          <div className="card-body">
+            <p className="small muted">
+              Affichez, masquez et réordonnez les blocs de votre tableau de bord. Vos choix sont
+              enregistrés sur votre compte.
+            </p>
+            <ul className="widget-manage-list">
+              {widgets.map((widget, index) => (
+                <li key={widget.id} className="widget-manage-row">
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={widget.visible}
+                      onChange={() => toggle(widget.id)}
+                    />
+                    {DASHBOARD_WIDGET_LABELS[widget.id]}
+                  </label>
+                  <span className="widget-manage-actions">
+                    <button
+                      type="button"
+                      className="button button-ghost button-sm"
+                      disabled={index === 0}
+                      onClick={() => move(index, -1)}
+                      aria-label={`Monter ${DASHBOARD_WIDGET_LABELS[widget.id]}`}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-ghost button-sm"
+                      disabled={index === widgets.length - 1}
+                      onClick={() => move(index, 1)}
+                      aria-label={`Descendre ${DASHBOARD_WIDGET_LABELS[widget.id]}`}
+                    >
+                      ↓
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {query.isLoading && <Loading label="Chargement de votre espace…" />}
+      {query.isError && <ErrorBox error={query.error} onRetry={() => void query.refetch()} />}
+      {query.data && visibleWidgets.length === 0 && (
+        <EmptyState title="Tous les blocs sont masqués">
+          Utilisez « Personnaliser » pour afficher de nouveau vos widgets.
+        </EmptyState>
+      )}
+      {query.data && (
+        <div className="dashboard-widgets">
+          {visibleWidgets.map((widget) => (
+            <DashboardWidget
+              key={widget.id}
+              id={widget.id}
+              data={query.data}
+              onHide={() => toggle(widget.id)}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function DashboardWidget({
+  id,
+  data,
+  onHide,
+}: {
+  id: DashboardWidgetId;
+  data: DashboardPayload;
+  onHide: () => void;
+}) {
+  const header = (
+    <div className="section-header widget-header">
+      <h3>{DASHBOARD_WIDGET_LABELS[id]}</h3>
+      <div className="widget-header-actions">
+        {id === "favorites" && (
+          <Link to="/favoris" className="text-link">
+            Tout voir ({data.favoriteTotal})
+          </Link>
+        )}
+        {id === "activity" && (
+          <Link to="/historique" className="text-link">
+            Tout l'historique
+          </Link>
+        )}
+        <button
+          type="button"
+          className="link-button small"
+          onClick={onHide}
+          title="Masquer ce bloc (modifiable via Personnaliser)"
+        >
+          Masquer
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <section className="dashboard-widget" aria-label={DASHBOARD_WIDGET_LABELS[id]}>
+      {header}
+      {id === "resume" && <ResumeWidget data={data} />}
+      {id === "recent_docs" && <RecentDocsWidget data={data} />}
+      {id === "recent_articles" && <RecentArticlesWidget data={data} />}
+      {id === "favorites" && <FavoritesWidget data={data} />}
+      {id === "progress" && <ProgressWidget data={data} />}
+      {id === "activity" && <ActivityWidget data={data} />}
+    </section>
+  );
+}
+
+function ResumeWidget({ data }: { data: DashboardPayload }) {
+  if (data.resume.length === 0) {
+    return (
+      <EmptyState title="Aucune lecture en cours">
+        Ouvrez une page de documentation ou un article : votre reprise de lecture apparaîtra ici.
+      </EmptyState>
+    );
+  }
+  return (
+    <ul className="resume-list">
+      {data.resume.map((item) => (
+        <li key={`${item.resourceType}-${item.resourceId}`} className="resume-item">
+          <div className="resume-info">
+            <Link to={item.url} className="resume-title">
+              {item.title}
+            </Link>
+            <span className="muted">
+              {item.context} · lu {formatRelative(item.lastReadAt)}
+            </span>
+          </div>
+          <div className="resume-progress" aria-hidden="true">
+            <div style={{ width: `${Math.round((item.progress ?? 0) * 100)}%` }} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DocProgressList({ items }: { items: DashboardPayload["recentDocuments"] }) {
+  return (
+    <ul className="progress-list">
+      {items.map((doc) => (
+        <li key={doc.documentationId} className="progress-item">
+          <div className="progress-item-main">
+            <Link
+              to={doc.resumeUrl ?? `/docs/${doc.techSlug}/${doc.docSlug}`}
+              className="progress-title"
+            >
+              {doc.title}
+            </Link>
+            <span className="small muted">
+              {doc.techName} · {doc.completedPages}/{doc.totalPages} page(s) terminée(s) ·{" "}
+              {doc.percent}%{doc.status === "completed" ? " · terminé" : ""}
+            </span>
+          </div>
+          <div className="resume-progress" aria-hidden="true">
+            <div style={{ width: `${doc.percent}%` }} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RecentDocsWidget({ data }: { data: DashboardPayload }) {
+  if (data.recentDocuments.length === 0) {
+    return <EmptyState title="Aucune documentation consultée récemment" />;
+  }
+  return <DocProgressList items={data.recentDocuments} />;
+}
+
+function RecentArticlesWidget({ data }: { data: DashboardPayload }) {
+  if (data.recentArticles.length === 0) {
+    return <EmptyState title="Aucun article consulté récemment" />;
+  }
+  return (
+    <ul className="link-list">
+      {data.recentArticles.map((item) => (
+        <li key={item.resourceId}>
+          <Link to={item.url} className="list-card">
+            <span className="list-card-title">{item.title}</span>
+            <span className="muted">Lu {formatRelative(item.lastViewedAt)}</span>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function FavoritesWidget({ data }: { data: DashboardPayload }) {
+  if (data.favorites.length === 0) {
+    return (
+      <EmptyState title="Aucun favori">
+        Ajoutez des documentations, pages ou articles à vos favoris pour les retrouver ici.
+      </EmptyState>
+    );
+  }
+  return (
+    <ul className="link-list">
+      {data.favorites.map((item) => (
+        <li key={item.id}>
+          <Link to={item.url} className="list-card">
+            <span className="list-card-title">
+              {item.title} <AccessBadge level={item.accessLevel} />
+            </span>
+            <span className="muted">{item.context}</span>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ProgressWidget({ data }: { data: DashboardPayload }) {
+  if (data.progress.length === 0) {
+    return <EmptyState title="Aucune progression enregistrée" />;
+  }
+  return <DocProgressList items={data.progress} />;
+}
+
+function ActivityWidget({ data }: { data: DashboardPayload }) {
+  if (data.activity.length === 0) {
+    return <EmptyState title="Aucune activité récente" />;
+  }
+  return (
+    <ul className="activity-list">
+      {data.activity.map((item) => (
+        <li key={item.id} className="activity-item">
+          <Link to={item.url} className="activity-title">
+            {item.title}
+          </Link>
+          <span className="small muted">
+            {item.context} · {formatRelative(item.lastViewedAt)}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

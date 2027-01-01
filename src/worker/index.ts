@@ -3,6 +3,7 @@ import { createApp } from "./app";
 import { withDb } from "./db/client";
 import { applySecurityHeaders } from "./lib/headers";
 import { runMaintenance } from "./maintenance";
+import { runScheduledPublishing } from "./lib/schedule";
 import { buildRobots, buildSitemap, injectMeta, resolveMeta } from "./seo";
 
 const app = createApp();
@@ -83,11 +84,18 @@ export default {
     return env.ASSETS.fetch(request);
   },
 
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
-      runMaintenance(env).catch((error) => {
-        console.error("maintenance_failed", error);
+      runScheduledPublishing(env).catch((error) => {
+        console.error("scheduled_publishing_failed", error);
       }),
     );
+    if (controller.cron === "15 3 * * *") {
+      ctx.waitUntil(
+        runMaintenance(env).catch((error) => {
+          console.error("maintenance_failed", error);
+        }),
+      );
+    }
   },
 } satisfies ExportedHandler<Env>;

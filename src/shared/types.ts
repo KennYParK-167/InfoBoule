@@ -1,4 +1,17 @@
-import type { AccessLevel, PremiumLabel, Role, SexValue } from "./constants";
+import type {
+  AccessLevel,
+  DashboardWidgetId,
+  FavoriteType,
+  NotificationType,
+  PremiumLabel,
+  ReadingCodeSize,
+  ReadingFontSize,
+  ReadingLineHeight,
+  ReadingMeasure,
+  ReadingSpacing,
+  Role,
+  SexValue,
+} from "./constants";
 
 export interface SessionInfo {
   expiresAt: string;
@@ -88,9 +101,22 @@ export interface ChapterSummary {
   pages: PageSummary[];
 }
 
+export interface DocProgress {
+  totalPages: number;
+  completedPages: number;
+  startedPages: number;
+  percent: number;
+  status: "not_started" | "in_progress" | "completed";
+  resumeUrl: string | null;
+  resumeTitle: string | null;
+  completedPageIds: string[];
+}
+
 export interface DocumentationTree {
   documentation: DocumentationSummary & { techName: string; techSlug: string };
   chapters: ChapterSummary[];
+  favoriteId: string | null;
+  myProgress: DocProgress | null;
 }
 
 export interface Breadcrumb {
@@ -120,6 +146,8 @@ export interface PageDetail {
   breadcrumb: Breadcrumb;
   prev: PageLink | null;
   next: PageLink | null;
+  favoriteId: string | null;
+  completed: boolean;
 }
 
 export interface CategoryItem {
@@ -162,6 +190,8 @@ export interface ArticleDetail {
   updatedAt: string;
   categories: CategoryItem[];
   tags: TagItem[];
+  favoriteId: string | null;
+  completed: boolean;
 }
 
 export interface ResumeItem {
@@ -285,8 +315,8 @@ export interface AdminCommentItem {
   status: "visible" | "hidden" | "deleted";
   isAnonymous: boolean;
   createdAt: string;
-  username: string;
-  displayName: string;
+  username: string | null;
+  displayName: string | null;
   targetType: "page" | "article";
   targetTitle: string | null;
   reportsCount: number;
@@ -327,6 +357,7 @@ export interface AdminPageDetail {
   status: "draft" | "published";
   sortOrder: number;
   publishedAt: string | null;
+  scheduledAt: string | null;
   updatedAt: string;
 }
 
@@ -343,6 +374,8 @@ export interface AdminDocumentationDetail {
 
 export interface AdminMediaItem {
   id: string;
+  name: string;
+  originalName: string | null;
   storageKey: string;
   mime: string;
   width: number | null;
@@ -351,9 +384,151 @@ export interface AdminMediaItem {
   altText: string | null;
   caption: string | null;
   createdAt: string;
+  updatedAt: string;
   uploadedByUsername: string | null;
   usageCount: number;
   url: string;
+  thumbUrl: string | null;
+  checksum: string | null;
+}
+
+export interface MediaUsageItem {
+  type: "page" | "article";
+  id: string;
+  title: string;
+  status: "draft" | "published";
+  context: string;
+  url: string;
+}
+
+export interface FavoriteItem {
+  id: string;
+  resourceType: FavoriteType;
+  resourceId: string;
+  folderId: string | null;
+  createdAt: string;
+  title: string;
+  url: string;
+  context: string;
+  accessLevel: AccessLevel;
+  accessible: boolean;
+  available: boolean;
+}
+
+export interface FavoriteFolder {
+  id: string;
+  name: string;
+  favoriteCount: number;
+  createdAt: string;
+}
+
+export interface FavoritesPayload {
+  favorites: FavoriteItem[];
+  folders: FavoriteFolder[];
+}
+
+export interface HistoryItem {
+  id: string;
+  resourceType: FavoriteType;
+  resourceId: string;
+  title: string;
+  url: string;
+  context: string;
+  accessLevel: AccessLevel;
+  accessible: boolean;
+  lastViewedAt: string;
+  completed: boolean;
+}
+
+export interface HistoryPayload {
+  items: HistoryItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface NotificationItem {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string | null;
+  url: string;
+  readAt: string | null;
+  createdAt: string;
+  actorDisplayName: string | null;
+}
+
+export interface NotificationsPayload {
+  notifications: NotificationItem[];
+  unreadCount: number;
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface ReadingSettings {
+  fontSize: ReadingFontSize;
+  lineHeight: ReadingLineHeight;
+  spacing: ReadingSpacing;
+  measure: ReadingMeasure;
+  codeWrap: boolean;
+  codeSize: ReadingCodeSize;
+}
+
+export interface DashboardWidgetPreference {
+  id: DashboardWidgetId;
+  visible: boolean;
+}
+
+export interface DashboardPreferences {
+  widgets: DashboardWidgetPreference[];
+}
+
+export interface UserPreferences {
+  reading: ReadingSettings;
+  dashboard: DashboardPreferences;
+  accentColor: string | null;
+}
+
+export interface DocProgressItem {
+  documentationId: string;
+  title: string;
+  techName: string;
+  techSlug: string;
+  docSlug: string;
+  totalPages: number;
+  completedPages: number;
+  startedPages: number;
+  percent: number;
+  status: "not_started" | "in_progress" | "completed";
+  lastReadAt: string | null;
+  resumeUrl: string | null;
+}
+
+export interface DashboardPayload {
+  preferences: DashboardPreferences;
+  resume: Array<{
+    resourceType: "page" | "article";
+    resourceId: string;
+    title: string;
+    url: string;
+    context: string;
+    progress: number | null;
+    lastReadAt: string;
+  }>;
+  recentDocuments: DocProgressItem[];
+  recentArticles: Array<{
+    resourceType: "article";
+    resourceId: string;
+    title: string;
+    url: string;
+    context: string;
+    lastViewedAt: string;
+  }>;
+  favorites: FavoriteItem[];
+  favoriteTotal: number;
+  progress: DocProgressItem[];
+  activity: HistoryItem[];
 }
 
 export interface ApiErrorShape {
@@ -365,4 +540,112 @@ export interface ApiErrorShape {
 export interface CommentTarget {
   targetType: "page" | "article";
   targetId: string;
+}
+
+// --- V3 : IDE rédactionnel ------------------------------------------------
+
+export interface IdePageNode {
+  id: string;
+  chapterId: string;
+  title: string;
+  slug: string;
+  accessLevel: AccessLevel;
+  status: "draft" | "published";
+  sortOrder: number;
+  scheduledAt: string | null;
+  updatedAt: string;
+}
+
+export interface IdeChapterNode {
+  id: string;
+  documentationId: string;
+  title: string;
+  slug: string;
+  sortOrder: number;
+  pages: IdePageNode[];
+}
+
+export interface IdeDocumentationNode {
+  id: string;
+  technologyId: string;
+  title: string;
+  slug: string;
+  description: string | null;
+  accessLevel: AccessLevel;
+  status: "draft" | "published" | "archived";
+  sortOrder: number;
+  publishedAt: string | null;
+  chapters: IdeChapterNode[];
+}
+
+export interface IdeTechnologyNode {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  sortOrder: number;
+  documentations: IdeDocumentationNode[];
+}
+
+export interface IdeArticleNode {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt: string | null;
+  accessLevel: AccessLevel;
+  status: "draft" | "published";
+  publishedAt: string | null;
+  scheduledAt: string | null;
+  updatedAt: string;
+  categoryIds: string[];
+  tagIds: string[];
+}
+
+export interface IdeTreePayload {
+  technologies: IdeTechnologyNode[];
+  articles: IdeArticleNode[];
+  mediaCount: number;
+  mediaUnusedCount: number;
+}
+
+export interface AdminArticleDetail {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt: string | null;
+  contentMd: string;
+  contentHtml: string;
+  toc: TocItem[];
+  accessLevel: AccessLevel;
+  status: "draft" | "published";
+  publishedAt: string | null;
+  scheduledAt: string | null;
+  updatedAt: string;
+  categoryIds: string[];
+  tagIds: string[];
+}
+
+export interface ContentRevision {
+  id: string;
+  resourceType: "page" | "article";
+  resourceId: string;
+  title: string;
+  slug: string;
+  excerpt: string | null;
+  contentMd: string;
+  accessLevel: AccessLevel;
+  status: "draft" | "published";
+  sortOrder: number;
+  chapterId: string | null;
+  categoryIds: string[];
+  tagIds: string[];
+  authorName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReorderPayload {
+  type: "technology" | "documentation" | "chapter" | "page";
+  parentId: string | null;
+  ids: string[];
 }

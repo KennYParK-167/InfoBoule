@@ -40,6 +40,14 @@ export function AdminLayout() {
     );
   }
 
+  if (location.pathname === "/admin/ide") {
+    return (
+      <div className="admin-page admin-page-ide">
+        <Outlet />
+      </div>
+    );
+  }
+
   return (
     <div className="page admin-page">
       <Outlet />

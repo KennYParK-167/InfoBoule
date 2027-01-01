@@ -127,26 +127,55 @@ function MediaPickerModal({
   onClose: () => void;
   onSelect: (media: AdminMediaItem) => void;
 }) {
+  const [search, setSearch] = useState("");
+  const [q, setQ] = useState("");
   const query = useQuery({
-    queryKey: ["admin-media"],
-    queryFn: () => apiGet<{ media: AdminMediaItem[] }>("/admin/media"),
+    queryKey: ["admin-media", "picker", q],
+    queryFn: () => apiGet<{ media: AdminMediaItem[] }>("/admin/media", { q }),
     enabled: open,
   });
 
   return (
     <Modal open={open} title="Insérer un média" onClose={onClose} wide>
+      <form
+        className="toolbar-search media-picker-search"
+        role="search"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setQ(search.trim());
+        }}
+      >
+        <label htmlFor="media-picker-query" className="sr-only">
+          Rechercher un média
+        </label>
+        <input
+          id="media-picker-query"
+          type="search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Rechercher par nom ou texte alternatif…"
+        />
+        <button type="submit" className="button">
+          Rechercher
+        </button>
+      </form>
       {query.isLoading && <p>Chargement…</p>}
       {query.isError && <p className="form-error">{errorMessage(query.error)}</p>}
       {query.data && query.data.media.length === 0 && (
-        <p className="muted">Aucun média. Téléversez-en depuis Administration → Médias.</p>
+        <p className="muted">
+          {q
+            ? "Aucun média ne correspond à cette recherche."
+            : "Aucun média. Téléversez-en depuis Administration → Médias."}
+        </p>
       )}
       {query.data && query.data.media.length > 0 && (
         <ul className="media-picker">
           {query.data.media.map((media) => (
             <li key={media.id}>
               <button type="button" className="media-picker-item" onClick={() => onSelect(media)}>
-                <img src={media.url} alt="" loading="lazy" />
-                <span className="small">{media.altText ?? media.storageKey}</span>
+                <img src={media.thumbUrl ?? media.url} alt="" loading="lazy" />
+                <span className="small">{media.name}</span>
+                <span className="small muted">{media.altText ?? media.originalName ?? media.mime}</span>
                 <span className="small muted">
                   {media.mime} · {formatBytes(media.sizeBytes)}
                 </span>

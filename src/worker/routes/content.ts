@@ -1,10 +1,14 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AccessLevel } from "../../shared/constants";
+import type { DocProgress } from "../../shared/types";
 import type { AppEnv } from "../types";
 import { requireAuth } from "../middleware";
 import { allowedLevels, assertAccess, canAccess } from "../lib/access";
 import { loadCommentTarget, touchReadingProgress } from "../lib/content";
+import { touchReadingHistory } from "../lib/history";
+import { getCompleted, getFavoriteId } from "../lib/personal";
+import { getDocProgress } from "../lib/progress";
 import { notFound } from "../lib/errors";
 import { sanitizeHighlight } from "../lib/markdown";
 import { storageGet } from "../lib/storage";
@@ -371,7 +375,22 @@ contentRoutes.get("/docs/:techSlug/:docSlug", async (c) => {
       ORDER BY c.sort_order, c.title`,
     [doc.id, isAdmin],
   );
+  let favoriteId: string | null = null;
+  let myProgress: DocProgress | null = null;
+  if (user) {
+    try {
+      favoriteId = await getFavoriteId(db, user.id, "documentation", doc.id);
+      if (doc.status === "published") {
+        await touchReadingHistory(db, user.id, "documentation", doc.id);
+        myProgress = await getDocProgress(db, user, doc.id, doc.tech_slug, doc.slug);
+      }
+    } catch (error) {
+      console.error("doc_personal_load_failed", error);
+    }
+  }
   return c.json({
+    favoriteId,
+    myProgress,
     documentation: {
       id: doc.id,
       technologyId: doc.technology_id,
@@ -471,15 +490,22 @@ contentRoutes.get("/docs/:techSlug/:docSlug/:chapterSlug/:pageSlug", async (c) =
         }
       : null;
 
+  let favoriteId: string | null = null;
+  let completed = false;
   if (user) {
     try {
       await touchReadingProgress(db, user.id, "page", page.id);
+      await touchReadingHistory(db, user.id, "page", page.id);
+      favoriteId = await getFavoriteId(db, user.id, "page", page.id);
+      completed = await getCompleted(db, user.id, "page", page.id);
     } catch (error) {
       console.error("progress_touch_failed", error);
     }
   }
 
   return c.json({
+    favoriteId,
+    completed,
     id: page.id,
     title: page.title,
     slug: page.page_slug,
@@ -535,14 +561,21 @@ contentRoutes.get("/articles/:slug", async (c) => {
     throw notFound("Article introuvable.");
   }
   assertAccess(user, article.access_level);
+  let favoriteId: string | null = null;
+  let completed = false;
   if (user) {
     try {
       await touchReadingProgress(db, user.id, "article", article.id);
+      await touchReadingHistory(db, user.id, "article", article.id);
+      favoriteId = await getFavoriteId(db, user.id, "article", article.id);
+      completed = await getCompleted(db, user.id, "article", article.id);
     } catch (error) {
       console.error("progress_touch_failed", error);
     }
   }
   return c.json({
+    favoriteId,
+    completed,
     id: article.id,
     title: article.title,
     slug: article.slug,
@@ -733,11 +766,12 @@ contentRoutes.get("/media/:id", async (c) => {
   const { rows } = await db.query<{
     id: string;
     storage_key: string;
+    thumb_key: string | null;
     mime: string;
     uploaded_by: string | null;
     accessible: boolean;
   }>(
-    `SELECT m.id, m.storage_key, m.mime, m.uploaded_by,
+    `SELECT m.id, m.storage_key, m.thumb_key, m.mime, m.uploaded_by,
             EXISTS (
               SELECT 1 FROM infoboule.media_links ml
               JOIN infoboule.pages p ON p.id = ml.page_id
@@ -763,13 +797,16 @@ contentRoutes.get("/media/:id", async (c) => {
     media.accessible;
   if (!allowed) throw notFound("Média introuvable.");
 
-  const object = await storageGet(c.env, "media", media.storage_key);
+  const wantsThumb = c.req.query("variant") === "thumb" && Boolean(media.thumb_key);
+  const key = wantsThumb ? media.thumb_key! : media.storage_key;
+  const contentType = wantsThumb ? "image/jpeg" : media.mime;
+  const object = await storageGet(c.env, "media", key);
   if (!object.ok || !object.body) throw notFound("Média introuvable.");
   return new Response(object.body, {
     status: 200,
     headers: {
-      "Content-Type": media.mime,
-      "Cache-Control": "private, max-age=300",
+      "Content-Type": contentType,
+      "Cache-Control": "private, no-cache",
       "X-Content-Type-Options": "nosniff",
     },
   });
@@ -796,5 +833,10 @@ contentRoutes.post("/progress", requireAuth, async (c) => {
      DO UPDATE SET progress = COALESCE(EXCLUDED.progress, infoboule.reading_progress.progress), last_read_at = now()`,
     [user.id, body.resourceType, resourceId, body.progress ?? null],
   );
+  try {
+    await touchReadingHistory(db, user.id, body.resourceType, resourceId);
+  } catch (error) {
+    console.error("history_touch_failed", error);
+  }
   return c.json({ ok: true, url: target.urlPath });
 });

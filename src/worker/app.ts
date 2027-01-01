@@ -10,6 +10,7 @@ import { csrfProtection, requestContext } from "./middleware";
 import { authRoutes } from "./routes/auth";
 import { contentRoutes } from "./routes/content";
 import { profileRoutes } from "./routes/profile";
+import { meRoutes } from "./routes/me";
 import { communityRoutes, adminCommunityRoutes } from "./routes/community";
 import { adminPremiumRoutes, premiumRoutes } from "./routes/premium";
 import { adminRoutes } from "./routes/admin";
@@ -99,6 +100,7 @@ export function createApp() {
   app.route("/api/auth", authRoutes);
   app.route("/api", contentRoutes);
   app.route("/api", profileRoutes);
+  app.route("/api", meRoutes);
   app.route("/api", communityRoutes);
   app.route("/api/premium", premiumRoutes);
   app.route("/api/admin", adminRoutes);

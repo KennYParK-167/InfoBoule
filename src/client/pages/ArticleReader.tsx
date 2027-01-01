@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ArticleDetail } from "@shared/types";
 import { apiGet, ApiError } from "../lib/api";
 import { formatDate } from "../lib/format";
@@ -9,13 +9,16 @@ import { AccessDenied } from "../components/AccessDenied";
 import { ReadingProgress } from "../components/ReadingProgress";
 import { TableOfContents } from "../components/TableOfContents";
 import { Comments } from "../components/Comments";
+import { CompleteToggle, FavoriteButton, ReadingTools } from "../components/ReaderActions";
 
 export function ArticleReader() {
   const { slug = "" } = useParams();
   const articleRef = useRef<HTMLElement>(null);
+  const queryClient = useQueryClient();
+  const queryKey = ["article", slug];
 
   const query = useQuery({
-    queryKey: ["article", slug],
+    queryKey,
     queryFn: () => apiGet<ArticleDetail>(`/articles/${encodeURIComponent(slug)}`),
     retry: false,
   });
@@ -59,6 +62,29 @@ export function ArticleReader() {
               <span>Publié le {formatDate(article.publishedAt)}</span>
               <span>Mis à jour le {formatDate(article.updatedAt)}</span>
             </p>
+            <div className="reader-actions">
+              <FavoriteButton
+                resourceType="article"
+                resourceId={article.id}
+                favoriteId={article.favoriteId}
+                onChange={(favoriteId) =>
+                  queryClient.setQueryData<ArticleDetail>(queryKey, (old) =>
+                    old ? { ...old, favoriteId } : old,
+                  )
+                }
+              />
+              <CompleteToggle
+                resourceType="article"
+                resourceId={article.id}
+                completed={article.completed}
+                onChange={(completed) =>
+                  queryClient.setQueryData<ArticleDetail>(queryKey, (old) =>
+                    old ? { ...old, completed } : old,
+                  )
+                }
+              />
+              <ReadingTools />
+            </div>
             {(article.categories.length > 0 || article.tags.length > 0) && (
               <div className="chip-row">
                 {article.categories.map((item) => (

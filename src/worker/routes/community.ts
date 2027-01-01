@@ -6,6 +6,7 @@ import type { AppEnv, AuthUser } from "../types";
 import { requireAdmin, requireAuth } from "../middleware";
 import { audit, type AuditCategory } from "../lib/audit";
 import { loadCommentTarget } from "../lib/content";
+import { createNotification } from "../lib/notifications";
 import { ApiError, notFound } from "../lib/errors";
 import { publicAvatarUrl } from "../lib/storage";
 import { getThrottleLock, registerThrottleAttempt, THROTTLE } from "../lib/throttle";
@@ -15,6 +16,11 @@ function iso(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (value instanceof Date) return value.toISOString();
   return String(value);
+}
+
+function excerpt(text: string, max = 180): string {
+  const single = text.replace(/\s+/g, " ").trim();
+  return single.length > max ? `${single.slice(0, max - 1)}…` : single;
 }
 
 function auditIp(c: Context<AppEnv>): Uint8Array | null {
@@ -51,14 +57,14 @@ async function commentsEnabled(db: Client): Promise<boolean> {
 interface CommentRow {
   id: string;
   parent_id: string | null;
-  user_id: string;
+  user_id: string | null;
   is_anonymous: boolean;
   body: string;
   status: "visible" | "hidden" | "deleted";
   created_at: Date;
   edited_at: Date | null;
-  username: string;
-  display_name: string;
+  username: string | null;
+  display_name: string | null;
   avatar_key: string | null;
   like_count: number;
   liked: boolean;
@@ -81,7 +87,7 @@ async function loadCommentTree(
             EXISTS (SELECT 1 FROM infoboule.comment_reactions r
               WHERE r.comment_id = c.id AND r.type = 'like' AND r.user_id = $3::uuid) AS liked
        FROM infoboule.comments c
-       JOIN infoboule.users u ON u.id = c.user_id
+       LEFT JOIN infoboule.users u ON u.id = c.user_id
       WHERE ${column} = $1
         AND (c.status IN ('visible', 'deleted') OR $2::boolean)
       ORDER BY c.created_at ASC`,
@@ -89,17 +95,17 @@ async function loadCommentTree(
   );
 
   const mapRow = (row: CommentRow): CommentItem => {
-    const deleted = row.status === "deleted";
-    const hiddenIdentity = row.is_anonymous && !isAdmin;
+    const deleted = row.status === "deleted" || !row.user_id;
+    const hiddenIdentity = row.is_anonymous && !isAdmin && !deleted;
     const author: CommentAuthor = deleted
       ? { username: null, displayName: "", avatarUrl: null, profileUrl: null, anonymous: false, deleted: true }
       : hiddenIdentity
         ? { username: null, displayName: "Anonyme", avatarUrl: null, profileUrl: null, anonymous: true }
         : {
             username: row.username,
-            displayName: row.display_name,
+            displayName: row.display_name ?? "Membre",
             avatarUrl: publicAvatarUrl(env, row.avatar_key),
-            profileUrl: `/@${encodeURIComponent(row.username)}`,
+            profileUrl: row.username ? `/@${encodeURIComponent(row.username)}` : null,
             anonymous: row.is_anonymous,
           };
     return {
@@ -115,7 +121,7 @@ async function loadCommentTree(
       liked: Boolean(row.liked),
       canEdit: Boolean(viewer && !deleted && row.status === "visible" && row.user_id === viewer.id),
       canDelete: Boolean(
-        viewer && !deleted && (row.user_id === viewer.id || viewer.role === "admin"),
+        viewer && !deleted && ((row.user_id !== null && row.user_id === viewer.id) || viewer.role === "admin"),
       ),
     };
   };
@@ -198,6 +204,7 @@ communityRoutes.post("/comments", requireAuth, async (c) => {
   }
 
   let parentId: string | null = null;
+  let parentUserId: string | null = null;
   if (body.parentId) {
     parentId = assertUuid(body.parentId);
     const { rows } = await db.query<{
@@ -206,7 +213,14 @@ communityRoutes.post("/comments", requireAuth, async (c) => {
       page_id: string | null;
       article_id: string | null;
       status: string;
-    }>(`SELECT id, parent_id, page_id, article_id, status FROM infoboule.comments WHERE id = $1`, [parentId]);
+      user_id: string | null;
+      is_anonymous: boolean;
+      body: string;
+    }>(
+      `SELECT id, parent_id, page_id, article_id, status, user_id, is_anonymous, body
+         FROM infoboule.comments WHERE id = $1`,
+      [parentId],
+    );
     const parent = rows[0];
     const sameTarget =
       parent &&
@@ -214,6 +228,7 @@ communityRoutes.post("/comments", requireAuth, async (c) => {
     if (!parent || parent.parent_id !== null || !sameTarget || parent.status !== "visible") {
       throw new ApiError(400, "invalid_parent", "Réponse impossible : le commentaire parent est invalide.");
     }
+    parentUserId = parent.user_id;
   }
 
   try {
@@ -230,7 +245,30 @@ communityRoutes.post("/comments", requireAuth, async (c) => {
         body.body,
       ],
     );
-    return c.json({ id: rows[0]!.id, ok: true }, 201);
+    const commentId = rows[0]!.id;
+    if (parentId && parentUserId && parentUserId !== user.id) {
+      const anonymous = body.isAnonymous ?? false;
+      try {
+        await createNotification(db, {
+          userId: parentUserId,
+          type: user.role === "admin" ? "admin_reply" : "comment_reply",
+          actorUserId: anonymous ? null : user.id,
+          resourceType: "comment",
+          resourceId: commentId,
+          url: target.urlPath,
+          title: anonymous
+            ? "Nouvelle réponse à votre commentaire"
+            : `${user.displayName} a répondu à votre commentaire`,
+          body: anonymous
+            ? "Un membre anonyme a répondu à votre commentaire."
+            : excerpt(body.body),
+          metadata: { targetType: body.targetType, targetId, parentId, replyId: commentId },
+        });
+      } catch (error) {
+        console.error("comment_reply_notification_failed", error);
+      }
+    }
+    return c.json({ id: commentId, ok: true }, 201);
   } catch (error) {
     if (pgError(error).code === "P0001") {
       throw new ApiError(400, "invalid_parent", "Réponse impossible : le commentaire parent est invalide.");
@@ -239,23 +277,22 @@ communityRoutes.post("/comments", requireAuth, async (c) => {
   }
 });
 
-async function loadOwnComment(
-  db: Client,
-  id: string,
-): Promise<{
+interface OwnCommentRow {
   id: string;
-  user_id: string;
+  user_id: string | null;
   status: "visible" | "hidden" | "deleted";
   page_id: string | null;
   article_id: string | null;
-}> {
-  const { rows } = await db.query<{
-    id: string;
-    user_id: string;
-    status: "visible" | "hidden" | "deleted";
-    page_id: string | null;
-    article_id: string | null;
-  }>(`SELECT id, user_id, status, page_id, article_id FROM infoboule.comments WHERE id = $1`, [id]);
+  is_anonymous: boolean;
+  body: string;
+}
+
+async function loadOwnComment(db: Client, id: string): Promise<OwnCommentRow> {
+  const { rows } = await db.query<OwnCommentRow>(
+    `SELECT id, user_id, status, page_id, article_id, is_anonymous, body
+       FROM infoboule.comments WHERE id = $1`,
+    [id],
+  );
   const row = rows[0];
   if (!row) throw notFound("Commentaire introuvable.");
   return row;
@@ -317,7 +354,7 @@ communityRoutes.post("/comments/:id/like", requireAuth, async (c) => {
   if (comment.status !== "visible") throw notFound("Commentaire introuvable.");
   const targetType = comment.page_id ? "page" : "article";
   const targetId = (comment.page_id ?? comment.article_id)!;
-  await loadCommentTarget(db, user, targetType, targetId);
+  const target = await loadCommentTarget(db, user, targetType, targetId);
 
   const removed = await db.query(
     `DELETE FROM infoboule.comment_reactions WHERE comment_id = $1 AND user_id = $2 AND type = 'like'`,
@@ -333,6 +370,28 @@ communityRoutes.post("/comments/:id/like", requireAuth, async (c) => {
       [id, user.id],
     );
     liked = true;
+    if (comment.user_id && comment.user_id !== user.id) {
+      const anonymous = comment.is_anonymous;
+      try {
+        await createNotification(db, {
+          userId: comment.user_id,
+          type: "comment_reaction",
+          actorUserId: anonymous ? null : user.id,
+          resourceType: "comment",
+          resourceId: comment.id,
+          url: target.urlPath,
+          title: anonymous
+            ? "Nouvelle réaction à votre commentaire"
+            : `${user.displayName} a aimé votre commentaire`,
+          body: anonymous
+            ? "Un membre anonyme a aimé votre commentaire."
+            : excerpt(comment.body),
+          metadata: { commentId: comment.id, targetType, targetId },
+        });
+      } catch (error) {
+        console.error("comment_reaction_notification_failed", error);
+      }
+    }
   }
   const { rows } = await db.query<{ count: number }>(
     `SELECT count(*)::int AS count FROM infoboule.comment_reactions WHERE comment_id = $1 AND type = 'like'`,
@@ -405,8 +464,8 @@ adminCommunityRoutes.get("/comments", async (c) => {
     status: "visible" | "hidden" | "deleted";
     is_anonymous: boolean;
     created_at: Date;
-    username: string;
-    display_name: string;
+    username: string | null;
+    display_name: string | null;
     target_type: "page" | "article";
     target_title: string | null;
     reports_count: number;
@@ -420,13 +479,13 @@ adminCommunityRoutes.get("/comments", async (c) => {
             (SELECT count(*)::int FROM infoboule.comment_reactions r
               WHERE r.comment_id = c.id AND r.type = 'like') AS like_count
        FROM infoboule.comments c
-       JOIN infoboule.users u ON u.id = c.user_id
+       LEFT JOIN infoboule.users u ON u.id = c.user_id
        LEFT JOIN infoboule.pages p ON p.id = c.page_id
        LEFT JOIN infoboule.articles a ON a.id = c.article_id
       WHERE ($1::text = '' OR c.status = $1)
         AND ($2::text = '' OR c.body ILIKE '%' || $2 || '%'
-             OR u.username::text ILIKE '%' || $2 || '%'
-             OR u.display_name::text ILIKE '%' || $2 || '%')
+             OR COALESCE(u.username::text, '') ILIKE '%' || $2 || '%'
+             OR COALESCE(u.display_name::text, '') ILIKE '%' || $2 || '%')
       ORDER BY c.created_at DESC
       LIMIT 200`,
     [status, q],

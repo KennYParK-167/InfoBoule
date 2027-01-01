@@ -6,9 +6,25 @@ import type { AppEnv } from "../types";
 import { withTransaction } from "../db/client";
 import { requireAdmin } from "../middleware";
 import { audit, type AuditCategory } from "../lib/audit";
+import { toBytea } from "../lib/bytea";
+import { bytesToHex, sha256 } from "../lib/crypto";
 import { ApiError, notFound } from "../lib/errors";
 import { detectImage } from "../lib/image";
+import { prepareMedia } from "../lib/media";
 import { extractMediaIds, renderMarkdown } from "../lib/markdown";
+import {
+  notifyAllActiveMembers,
+  notifyFavoriters,
+  notifyFavoritersOfMany,
+} from "../lib/notifications";
+import { deleteContentReferences } from "../lib/personal";
+import {
+  deleteRevisions,
+  getRevision,
+  listRevisions,
+  snapshotArticleRevision,
+  snapshotPageRevision,
+} from "../lib/revisions";
 import { SLUG_PATTERN, slugify } from "../lib/slug";
 import { storageDelete, storagePut } from "../lib/storage";
 import { assertUuid, parseBody, pgError } from "../lib/validation";
@@ -60,6 +76,11 @@ async function logAudit(
   });
 }
 
+function excerptText(text: string, max = 180): string {
+  const single = text.replace(/\s+/g, " ").trim();
+  return single.length > max ? `${single.slice(0, max - 1)}…` : single;
+}
+
 function handleUnique(error: unknown, mapping: Record<string, [string, string]>): never {
   const { code, constraint } = pgError(error);
   if (code === "23505" && constraint && mapping[constraint]) {
@@ -77,6 +98,12 @@ const slugField = z
   .regex(SLUG_PATTERN, "Slug invalide (minuscules, chiffres et tirets).");
 
 const accessLevelField = z.enum(ACCESS_LEVELS);
+const scheduledAtField = z
+  .string()
+  .trim()
+  .refine((value) => !Number.isNaN(new Date(value).getTime()), "Date de programmation invalide.")
+  .nullable()
+  .optional();
 const nullableText = (max: number) =>
   z
     .string()
@@ -186,9 +213,23 @@ adminContentRoutes.patch("/technologies/:id", async (c) => {
 adminContentRoutes.delete("/technologies/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
-  const result = await db.query(`DELETE FROM infoboule.technologies WHERE id = $1`, [id]);
-  if ((result.rowCount ?? 0) === 0) throw notFound("Technologie introuvable.");
-  await logAudit(c, "content", "content.technology_deleted", "technology", id);
+  await withTransaction(db, async () => {
+    const pages = await db.query<{ id: string }>(
+      `SELECT p.id FROM infoboule.pages p
+         JOIN infoboule.chapters c ON c.id = p.chapter_id
+         JOIN infoboule.documentations d ON d.id = c.documentation_id
+        WHERE d.technology_id = $1`,
+      [id],
+    );
+    const result = await db.query(`DELETE FROM infoboule.technologies WHERE id = $1`, [id]);
+    if ((result.rowCount ?? 0) === 0) throw notFound("Technologie introuvable.");
+    await deleteRevisions(
+      db,
+      "page",
+      pages.rows.map((row) => row.id),
+    );
+    await logAudit(c, "content", "content.technology_deleted", "technology", id);
+  });
   return c.json({ ok: true });
 });
 
@@ -398,6 +439,10 @@ adminContentRoutes.patch("/documentations/:id", async (c) => {
   }
   const status = body.status ?? existing.status;
   const publishedAt = status === "published" ? existing.published_at ?? new Date() : null;
+  const newTitle = body.title ?? existing.title;
+  const newSlug = body.slug ?? existing.slug;
+  const newDescription = body.description === undefined ? existing.description : body.description;
+  const newAccessLevel = body.accessLevel ?? existing.access_level;
   try {
     await db.query(
       `UPDATE infoboule.documentations
@@ -407,10 +452,10 @@ adminContentRoutes.patch("/documentations/:id", async (c) => {
       [
         id,
         technologyId,
-        body.title ?? existing.title,
-        body.slug ?? existing.slug,
-        body.description === undefined ? existing.description : body.description,
-        body.accessLevel ?? existing.access_level,
+        newTitle,
+        newSlug,
+        newDescription,
+        newAccessLevel,
         status,
         publishedAt,
         body.sortOrder ?? existing.sort_order,
@@ -422,6 +467,49 @@ adminContentRoutes.patch("/documentations/:id", async (c) => {
     });
   }
   await logAudit(c, "content", "content.documentation_updated", "documentation", id, { status });
+  try {
+    const actorId = c.get("user")?.id ?? null;
+    const techSlugResult = await db.query<{ slug: string }>(
+      `SELECT slug::text AS slug FROM infoboule.technologies WHERE id = $1`,
+      [technologyId],
+    );
+    const docUrl = `/docs/${techSlugResult.rows[0]?.slug ?? ""}/${newSlug}`;
+    const becamePublished = existing.status !== "published" && status === "published";
+    const wasPublished = existing.status === "published" && status === "published";
+    const changed =
+      existing.title !== newTitle ||
+      existing.slug !== newSlug ||
+      existing.description !== newDescription ||
+      existing.access_level !== newAccessLevel;
+    if (becamePublished) {
+      await notifyAllActiveMembers(db, {
+        type: "content_published",
+        actorUserId: actorId,
+        resourceType: "documentation",
+        resourceId: id,
+        url: docUrl,
+        title: `Nouvelle documentation : ${newTitle}`,
+        body: newDescription ? excerptText(newDescription) : null,
+      });
+    } else if (wasPublished && changed) {
+      await notifyFavoritersOfMany(
+        db,
+        [{ type: "documentation", id }],
+        {
+          type: "content_updated",
+          actorUserId: actorId,
+          resourceType: "documentation",
+          resourceId: id,
+          url: docUrl,
+          title: `Documentation mise à jour : ${newTitle}`,
+          body: "Une documentation que vous suivez a été mise à jour.",
+          dedupeHours: 24,
+        },
+      );
+    }
+  } catch (error) {
+    console.error("documentation_notification_failed", error);
+  }
   return c.json({ ok: true });
 });
 
@@ -429,6 +517,20 @@ adminContentRoutes.delete("/documentations/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
   await withTransaction(db, async () => {
+    const pages = await db.query<{ id: string }>(
+      `SELECT p.id FROM infoboule.pages p JOIN infoboule.chapters c ON c.id = p.chapter_id
+        WHERE c.documentation_id = $1`,
+      [id],
+    );
+    await deleteRevisions(
+      db,
+      "page",
+      pages.rows.map((row) => row.id),
+    );
+    await deleteContentReferences(db, [
+      { type: "documentation", id },
+      ...pages.rows.map((row) => ({ type: "page" as const, id: row.id })),
+    ]);
     await db.query(
       `DELETE FROM infoboule.reading_progress rp
         USING infoboule.pages p, infoboule.chapters c
@@ -454,6 +556,7 @@ const chapterUpdateSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   slug: slugField.optional(),
   sortOrder: z.number().int().min(-10000).max(10000).optional(),
+  documentationId: z.string().optional(),
 });
 
 adminContentRoutes.post("/documentations/:id/chapters", async (c) => {
@@ -490,16 +593,32 @@ adminContentRoutes.patch("/chapters/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
   const body = await parseBody(c, chapterUpdateSchema);
-  const { rows } = await db.query<{ title: string; slug: string; sort_order: number }>(
-    `SELECT title, slug::text AS slug, sort_order FROM infoboule.chapters WHERE id = $1`,
+  const { rows } = await db.query<{
+    title: string;
+    slug: string;
+    sort_order: number;
+    documentation_id: string;
+  }>(
+    `SELECT title, slug::text AS slug, sort_order, documentation_id FROM infoboule.chapters WHERE id = $1`,
     [id],
   );
   const existing = rows[0];
   if (!existing) throw notFound("Chapitre introuvable.");
+  const documentationId = body.documentationId ? assertUuid(body.documentationId) : existing.documentation_id;
+  if (documentationId !== existing.documentation_id) {
+    const doc = await db.query(`SELECT 1 FROM infoboule.documentations WHERE id = $1`, [documentationId]);
+    if ((doc.rowCount ?? 0) === 0) throw new ApiError(400, "unknown_documentation", "Documentation inconnue.");
+  }
   try {
     await db.query(
-      `UPDATE infoboule.chapters SET title = $2, slug = $3, sort_order = $4 WHERE id = $1`,
-      [id, body.title ?? existing.title, body.slug ?? existing.slug, body.sortOrder ?? existing.sort_order],
+      `UPDATE infoboule.chapters SET title = $2, slug = $3, sort_order = $4, documentation_id = $5 WHERE id = $1`,
+      [
+        id,
+        body.title ?? existing.title,
+        body.slug ?? existing.slug,
+        body.sortOrder ?? existing.sort_order,
+        documentationId,
+      ],
     );
   } catch (error) {
     handleUnique(error, {
@@ -514,14 +633,27 @@ adminContentRoutes.delete("/chapters/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
   await withTransaction(db, async () => {
+    const pages = await db.query<{ id: string }>(
+      `SELECT p.id FROM infoboule.pages p WHERE p.chapter_id = $1`,
+      [id],
+    );
+    const result = await db.query(`DELETE FROM infoboule.chapters WHERE id = $1`, [id]);
+    if ((result.rowCount ?? 0) === 0) throw notFound("Chapitre introuvable.");
+    await deleteRevisions(
+      db,
+      "page",
+      pages.rows.map((row) => row.id),
+    );
+    await deleteContentReferences(
+      db,
+      pages.rows.map((row) => ({ type: "page" as const, id: row.id })),
+    );
     await db.query(
       `DELETE FROM infoboule.reading_progress rp
         USING infoboule.pages p
         WHERE rp.resource_type = 'page' AND rp.resource_id = p.id AND p.chapter_id = $1`,
       [id],
     );
-    const result = await db.query(`DELETE FROM infoboule.chapters WHERE id = $1`, [id]);
-    if ((result.rowCount ?? 0) === 0) throw notFound("Chapitre introuvable.");
     await logAudit(c, "content", "content.chapter_deleted", "chapter", id);
   });
   return c.json({ ok: true });
@@ -535,6 +667,7 @@ const pageCreateSchema = z.object({
   accessLevel: accessLevelField.optional(),
   status: z.enum(["draft", "published"]).optional(),
   sortOrder: z.number().int().min(-10000).max(10000).optional(),
+  scheduledAt: scheduledAtField,
 });
 
 const pageUpdateSchema = z.object({
@@ -545,6 +678,8 @@ const pageUpdateSchema = z.object({
   status: z.enum(["draft", "published"]).optional(),
   sortOrder: z.number().int().min(-10000).max(10000).optional(),
   chapterId: z.string().optional(),
+  scheduledAt: scheduledAtField,
+  autosave: z.boolean().optional(),
 });
 
 async function syncMediaLinks(
@@ -589,13 +724,14 @@ async function loadAdminPage(db: Client, id: string) {
     status: "draft" | "published";
     sort_order: number;
     published_at: Date | string | null;
+    scheduled_at: Date | string | null;
     updated_at: Date | string;
   }>(
     `SELECT p.id, p.chapter_id, c.title AS chapter_title, c.slug::text AS chapter_slug,
             d.id AS documentation_id, d.title AS documentation_title, d.slug::text AS doc_slug,
             t.id AS technology_id, t.name::text AS technology_name, t.slug::text AS tech_slug,
             p.title, p.slug::text AS slug, p.content_md, p.content_html, p.toc, p.access_level,
-            p.status, p.sort_order, p.published_at, p.updated_at
+            p.status, p.sort_order, p.published_at, p.scheduled_at, p.updated_at
        FROM infoboule.pages p
        JOIN infoboule.chapters c ON c.id = p.chapter_id
        JOIN infoboule.documentations d ON d.id = c.documentation_id
@@ -629,6 +765,7 @@ async function loadAdminPage(db: Client, id: string) {
     status: row.status,
     sortOrder: row.sort_order,
     publishedAt: iso(row.published_at),
+    scheduledAt: iso(row.scheduled_at),
     updatedAt: iso(row.updated_at) ?? new Date().toISOString(),
     chapters: chapters.rows,
   };
@@ -638,8 +775,21 @@ adminContentRoutes.post("/chapters/:id/pages", async (c) => {
   const db = c.get("db");
   const chapterId = assertUuid(c.req.param("id"));
   const body = await parseBody(c, pageCreateSchema);
-  const chapter = await db.query<{ access_level: AccessLevel }>(
-    `SELECT d.access_level FROM infoboule.chapters c JOIN infoboule.documentations d ON d.id = c.documentation_id WHERE c.id = $1`,
+  const chapter = await db.query<{
+    access_level: AccessLevel;
+    chapter_slug: string;
+    doc_id: string;
+    doc_status: string;
+    doc_title: string;
+    doc_slug: string;
+    tech_slug: string;
+  }>(
+    `SELECT d.access_level, c.slug::text AS chapter_slug, d.id AS doc_id, d.status AS doc_status,
+            d.title AS doc_title, d.slug::text AS doc_slug, t.slug::text AS tech_slug
+       FROM infoboule.chapters c
+       JOIN infoboule.documentations d ON d.id = c.documentation_id
+       JOIN infoboule.technologies t ON t.id = d.technology_id
+      WHERE c.id = $1`,
     [chapterId],
   );
   const chapterRow = chapter.rows[0];
@@ -647,6 +797,7 @@ adminContentRoutes.post("/chapters/:id/pages", async (c) => {
   const contentMd = body.contentMd ?? "";
   const rendered = renderMarkdown(contentMd);
   const status = body.status ?? "draft";
+  const pageSlug = body.slug ?? slugify(body.title);
   let sortOrder = body.sortOrder;
   if (sortOrder === undefined) {
     const next = await db.query<{ next: number }>(
@@ -660,18 +811,21 @@ adminContentRoutes.post("/chapters/:id/pages", async (c) => {
     try {
       const { rows } = await db.query<{ id: string }>(
         `INSERT INTO infoboule.pages
-           (chapter_id, title, slug, content_md, content_html, toc, access_level, status, published_at, sort_order, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, CASE WHEN $8 = 'published' THEN now() ELSE NULL END, $9, $10)
+           (chapter_id, title, slug, content_md, content_html, toc, access_level, status, published_at,
+            scheduled_at, sort_order, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, CASE WHEN $8 = 'published' THEN now() ELSE NULL END,
+                 $9, $10, $11)
          RETURNING id`,
         [
           chapterId,
           body.title,
-          body.slug ?? slugify(body.title),
+          pageSlug,
           contentMd,
           rendered.html,
           JSON.stringify(rendered.toc),
           body.accessLevel ?? chapterRow.access_level,
           status,
+          status === "published" ? null : body.scheduledAt ? new Date(body.scheduledAt) : null,
           sortOrder,
           c.get("user")?.id ?? null,
         ],
@@ -683,7 +837,23 @@ adminContentRoutes.post("/chapters/:id/pages", async (c) => {
       });
     }
     await syncMediaLinks(db, { pageId }, rendered.html);
+    await snapshotPageRevision(db, pageId, c.get("user")?.id ?? null, "new");
     await logAudit(c, "content", "content.page_created", "page", pageId, { chapterId });
+    if (status === "published" && chapterRow.doc_status === "published") {
+      try {
+        await notifyAllActiveMembers(db, {
+          type: "content_published",
+          actorUserId: c.get("user")?.id ?? null,
+          resourceType: "page",
+          resourceId: pageId,
+          url: `/docs/${chapterRow.tech_slug}/${chapterRow.doc_slug}/${chapterRow.chapter_slug}/${pageSlug}`,
+          title: `Nouvelle page : ${body.title}`,
+          body: `Dans ${chapterRow.doc_title}`,
+        });
+      } catch (error) {
+        console.error("page_notification_failed", error);
+      }
+    }
   });
   return c.json({ page: await loadAdminPage(db, pageId) }, 201);
 });
@@ -708,9 +878,11 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
     access_level: AccessLevel;
     status: "draft" | "published";
     published_at: Date | null;
+    scheduled_at: Date | null;
     sort_order: number;
   }>(
-    `SELECT chapter_id, title, slug::text AS slug, content_md, content_html, toc, access_level, status, published_at, sort_order
+    `SELECT chapter_id, title, slug::text AS slug, content_md, content_html, toc, access_level, status,
+            published_at, scheduled_at, sort_order
        FROM infoboule.pages WHERE id = $1`,
     [id],
   );
@@ -725,6 +897,14 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
   const rendered = body.contentMd !== undefined ? renderMarkdown(contentMd) : null;
   const status = body.status ?? existing.status;
   const publishedAt = status === "published" ? existing.published_at ?? new Date() : null;
+  const scheduledAt =
+    status === "published"
+      ? null
+      : body.scheduledAt !== undefined
+        ? body.scheduledAt
+          ? new Date(body.scheduledAt)
+          : null
+        : existing.scheduled_at;
   const contentHtml = rendered?.html ?? existing.content_html;
   const toc = rendered ? rendered.toc : existing.toc;
   await withTransaction(db, async () => {
@@ -733,7 +913,7 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
         `UPDATE infoboule.pages
             SET chapter_id = $2, title = $3, slug = $4, content_md = $5, content_html = $6,
                 toc = $7::jsonb, access_level = $8, status = $9, published_at = $10,
-                sort_order = $11, updated_by = $12
+                sort_order = $11, updated_by = $12, scheduled_at = $13
           WHERE id = $1`,
         [
           id,
@@ -748,6 +928,7 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
           publishedAt,
           body.sortOrder ?? existing.sort_order,
           c.get("user")?.id ?? null,
+          scheduledAt,
         ],
       );
     } catch (error) {
@@ -756,7 +937,78 @@ adminContentRoutes.patch("/pages/:id", async (c) => {
       });
     }
     await syncMediaLinks(db, { pageId: id }, contentHtml);
-    await logAudit(c, "content", "content.page_updated", "page", id, { status });
+    await snapshotPageRevision(db, id, c.get("user")?.id ?? null, body.autosave ? "coalesce" : "new");
+    if (!body.autosave) {
+      await logAudit(c, "content", "content.page_updated", "page", id, { status });
+    }
+    if (body.autosave) return;
+    try {
+      const actorId = c.get("user")?.id ?? null;
+      const ctxResult = await db.query<{
+        title: string;
+        page_slug: string;
+        chapter_slug: string;
+        doc_id: string;
+        doc_status: string;
+        doc_title: string;
+        doc_slug: string;
+        tech_slug: string;
+      }>(
+        `SELECT p.title, p.slug::text AS page_slug, c.slug::text AS chapter_slug,
+                d.id AS doc_id, d.status AS doc_status, d.title AS doc_title,
+                d.slug::text AS doc_slug, t.slug::text AS tech_slug
+           FROM infoboule.pages p
+           JOIN infoboule.chapters c ON c.id = p.chapter_id
+           JOIN infoboule.documentations d ON d.id = c.documentation_id
+           JOIN infoboule.technologies t ON t.id = d.technology_id
+          WHERE p.id = $1`,
+        [id],
+      );
+      const ctx = ctxResult.rows[0];
+      if (ctx && ctx.doc_status === "published") {
+        const pageUrl = `/docs/${ctx.tech_slug}/${ctx.doc_slug}/${ctx.chapter_slug}/${ctx.page_slug}`;
+        const becamePublished = existing.status !== "published" && status === "published";
+        const wasPublished = existing.status === "published" && status === "published";
+        const changed =
+          body.title !== undefined ||
+          body.slug !== undefined ||
+          body.contentMd !== undefined ||
+          body.accessLevel !== undefined ||
+          body.chapterId !== undefined;
+        if (becamePublished) {
+          await notifyAllActiveMembers(db, {
+            type: "content_published",
+            actorUserId: actorId,
+            resourceType: "page",
+            resourceId: id,
+            url: pageUrl,
+            title: `Nouvelle page : ${ctx.title}`,
+            body: `Dans ${ctx.doc_title}`,
+          });
+        } else if (wasPublished && changed) {
+          await notifyFavoritersOfMany(
+            db,
+            [
+              { type: "page", id },
+              { type: "documentation", id: ctx.doc_id },
+            ],
+            {
+              type: "content_updated",
+              actorUserId: actorId,
+              resourceType: "page",
+              resourceId: id,
+              url: pageUrl,
+              title: `Page mise à jour : ${ctx.title}`,
+              body: `Dans ${ctx.doc_title}`,
+              dedupeHours: 24,
+              metadata: { documentationId: ctx.doc_id },
+            },
+          );
+        }
+      }
+    } catch (error) {
+      console.error("page_notification_failed", error);
+    }
   });
   return c.json({ page: await loadAdminPage(db, id) });
 });
@@ -765,12 +1017,14 @@ adminContentRoutes.delete("/pages/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
   await withTransaction(db, async () => {
+    await deleteContentReferences(db, [{ type: "page", id }]);
     await db.query(
       `DELETE FROM infoboule.reading_progress WHERE resource_type = 'page' AND resource_id = $1`,
       [id],
     );
     const result = await db.query(`DELETE FROM infoboule.pages WHERE id = $1`, [id]);
     if ((result.rowCount ?? 0) === 0) throw notFound("Page introuvable.");
+    await deleteRevisions(db, "page", [id]);
     await logAudit(c, "content", "content.page_deleted", "page", id);
   });
   return c.json({ ok: true });
@@ -788,6 +1042,7 @@ interface AdminArticleRow {
   access_level: AccessLevel;
   status: "draft" | "published";
   published_at: Date | string | null;
+  scheduled_at: Date | string | null;
   updated_at: Date | string;
   category_ids: string[] | null;
   tag_ids: string[] | null;
@@ -795,7 +1050,7 @@ interface AdminArticleRow {
 
 const ARTICLE_ADMIN_COLUMNS = `
   a.id, a.title, a.slug::text AS slug, a.excerpt, a.content_md, a.content_html, a.toc,
-  a.access_level, a.status, a.published_at, a.updated_at,
+  a.access_level, a.status, a.published_at, a.scheduled_at, a.updated_at,
   (SELECT COALESCE(array_agg(ac.category_id), '{}') FROM infoboule.article_categories ac WHERE ac.article_id = a.id) AS category_ids,
   (SELECT COALESCE(array_agg(at.tag_id), '{}') FROM infoboule.article_tags at WHERE at.article_id = a.id) AS tag_ids
 `;
@@ -812,6 +1067,7 @@ function mapAdminArticle(row: AdminArticleRow) {
     accessLevel: row.access_level,
     status: row.status,
     publishedAt: iso(row.published_at),
+    scheduledAt: iso(row.scheduled_at),
     updatedAt: iso(row.updated_at) ?? new Date().toISOString(),
     categoryIds: row.category_ids ?? [],
     tagIds: row.tag_ids ?? [],
@@ -837,6 +1093,7 @@ const articleCreateSchema = z.object({
   status: z.enum(["draft", "published"]).optional(),
   categoryIds: z.array(z.string()).max(50).optional(),
   tagIds: z.array(z.string()).max(50).optional(),
+  scheduledAt: scheduledAtField,
 });
 
 const articleUpdateSchema = z.object({
@@ -848,6 +1105,8 @@ const articleUpdateSchema = z.object({
   status: z.enum(["draft", "published"]).optional(),
   categoryIds: z.array(z.string()).max(50).optional(),
   tagIds: z.array(z.string()).max(50).optional(),
+  scheduledAt: scheduledAtField,
+  autosave: z.boolean().optional(),
 });
 
 async function replaceArticleTerms(
@@ -924,23 +1183,27 @@ adminContentRoutes.post("/articles", async (c) => {
   const contentMd = body.contentMd ?? "";
   const rendered = renderMarkdown(contentMd);
   const status = body.status ?? "draft";
+  const articleSlug = body.slug ?? slugify(body.title);
   let articleId = "";
   await withTransaction(db, async () => {
     try {
       const { rows } = await db.query<{ id: string }>(
         `INSERT INTO infoboule.articles
-           (title, slug, excerpt, content_md, content_html, toc, access_level, status, published_at, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, CASE WHEN $8 = 'published' THEN now() ELSE NULL END, $9)
+           (title, slug, excerpt, content_md, content_html, toc, access_level, status, published_at,
+            scheduled_at, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, CASE WHEN $8 = 'published' THEN now() ELSE NULL END,
+                 $9, $10)
          RETURNING id`,
         [
           body.title,
-          body.slug ?? slugify(body.title),
+          articleSlug,
           body.excerpt ?? null,
           contentMd,
           rendered.html,
           JSON.stringify(rendered.toc),
           body.accessLevel ?? "public",
           status,
+          status === "published" ? null : body.scheduledAt ? new Date(body.scheduledAt) : null,
           c.get("user")?.id ?? null,
         ],
       );
@@ -953,7 +1216,23 @@ adminContentRoutes.post("/articles", async (c) => {
     await replaceArticleTerms(db, "article_categories", "category_id", "categories", articleId, body.categoryIds ?? []);
     await replaceArticleTerms(db, "article_tags", "tag_id", "tags", articleId, body.tagIds ?? []);
     await syncMediaLinks(db, { articleId }, rendered.html);
+    await snapshotArticleRevision(db, articleId, c.get("user")?.id ?? null, "new");
     await logAudit(c, "content", "content.article_created", "article", articleId, { title: body.title });
+    if (status === "published") {
+      try {
+        await notifyAllActiveMembers(db, {
+          type: "content_published",
+          actorUserId: c.get("user")?.id ?? null,
+          resourceType: "article",
+          resourceId: articleId,
+          url: `/articles/${articleSlug}`,
+          title: `Nouvel article : ${body.title}`,
+          body: body.excerpt ? excerptText(body.excerpt) : null,
+        });
+      } catch (error) {
+        console.error("article_notification_failed", error);
+      }
+    }
   });
   return c.json({ article: await loadAdminArticle(db, articleId) }, 201);
 });
@@ -972,8 +1251,10 @@ adminContentRoutes.patch("/articles/:id", async (c) => {
     access_level: AccessLevel;
     status: "draft" | "published";
     published_at: Date | null;
+    scheduled_at: Date | null;
   }>(
-    `SELECT title, slug::text AS slug, excerpt, content_md, content_html, toc, access_level, status, published_at
+    `SELECT title, slug::text AS slug, excerpt, content_md, content_html, toc, access_level, status,
+            published_at, scheduled_at
        FROM infoboule.articles WHERE id = $1`,
     [id],
   );
@@ -985,25 +1266,39 @@ adminContentRoutes.patch("/articles/:id", async (c) => {
   const toc = rendered ? rendered.toc : existing.toc;
   const status = body.status ?? existing.status;
   const publishedAt = status === "published" ? existing.published_at ?? new Date() : null;
+  const scheduledAt =
+    status === "published"
+      ? null
+      : body.scheduledAt !== undefined
+        ? body.scheduledAt
+          ? new Date(body.scheduledAt)
+          : null
+        : existing.scheduled_at;
+  const newTitle = body.title ?? existing.title;
+  const newSlug = body.slug ?? existing.slug;
+  const newExcerpt = body.excerpt === undefined ? existing.excerpt : body.excerpt;
+  const newAccessLevel = body.accessLevel ?? existing.access_level;
   await withTransaction(db, async () => {
     try {
       await db.query(
         `UPDATE infoboule.articles
             SET title = $2, slug = $3, excerpt = $4, content_md = $5, content_html = $6,
-                toc = $7::jsonb, access_level = $8, status = $9, published_at = $10, updated_by = $11
+                toc = $7::jsonb, access_level = $8, status = $9, published_at = $10, updated_by = $11,
+                scheduled_at = $12
           WHERE id = $1`,
         [
           id,
-          body.title ?? existing.title,
-          body.slug ?? existing.slug,
-          body.excerpt === undefined ? existing.excerpt : body.excerpt,
+          newTitle,
+          newSlug,
+          newExcerpt,
           contentMd,
           contentHtml,
           JSON.stringify(asToc(toc)),
-          body.accessLevel ?? existing.access_level,
+          newAccessLevel,
           status,
           publishedAt,
           c.get("user")?.id ?? null,
+          scheduledAt,
         ],
       );
     } catch (error) {
@@ -1018,7 +1313,50 @@ adminContentRoutes.patch("/articles/:id", async (c) => {
       await replaceArticleTerms(db, "article_tags", "tag_id", "tags", id, body.tagIds);
     }
     await syncMediaLinks(db, { articleId: id }, contentHtml);
-    await logAudit(c, "content", "content.article_updated", "article", id, { status });
+    await snapshotArticleRevision(db, id, c.get("user")?.id ?? null, body.autosave ? "coalesce" : "new");
+    if (!body.autosave) {
+      await logAudit(c, "content", "content.article_updated", "article", id, { status });
+    }
+    if (body.autosave) return;
+    try {
+      const actorId = c.get("user")?.id ?? null;
+      const articleUrl = `/articles/${newSlug}`;
+      const becamePublished = existing.status !== "published" && status === "published";
+      const wasPublished = existing.status === "published" && status === "published";
+      const changed =
+        body.title !== undefined ||
+        body.slug !== undefined ||
+        body.contentMd !== undefined ||
+        body.excerpt !== undefined ||
+        body.accessLevel !== undefined ||
+        body.categoryIds !== undefined ||
+        body.tagIds !== undefined;
+      if (becamePublished) {
+        await notifyAllActiveMembers(db, {
+          type: "content_published",
+          actorUserId: actorId,
+          resourceType: "article",
+          resourceId: id,
+          url: articleUrl,
+          title: `Nouvel article : ${newTitle}`,
+          body: newExcerpt ? excerptText(newExcerpt) : null,
+        });
+      } else if (wasPublished && changed) {
+        await notifyFavoriters(db, {
+          favoriteType: "article",
+          type: "content_updated",
+          actorUserId: actorId,
+          resourceType: "article",
+          resourceId: id,
+          url: articleUrl,
+          title: `Article mis à jour : ${newTitle}`,
+          body: newExcerpt ? excerptText(newExcerpt) : "Un article que vous suivez a été mis à jour.",
+          dedupeHours: 24,
+        });
+      }
+    } catch (error) {
+      console.error("article_notification_failed", error);
+    }
   });
   return c.json({ article: await loadAdminArticle(db, id) });
 });
@@ -1027,12 +1365,14 @@ adminContentRoutes.delete("/articles/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
   await withTransaction(db, async () => {
+    await deleteContentReferences(db, [{ type: "article", id }]);
     await db.query(
       `DELETE FROM infoboule.reading_progress WHERE resource_type = 'article' AND resource_id = $1`,
       [id],
     );
     const result = await db.query(`DELETE FROM infoboule.articles WHERE id = $1`, [id]);
     if ((result.rowCount ?? 0) === 0) throw notFound("Article introuvable.");
+    await deleteRevisions(db, "article", [id]);
     await logAudit(c, "content", "content.article_deleted", "article", id);
   });
   return c.json({ ok: true });
@@ -1219,6 +1559,8 @@ adminContentRoutes.delete("/tags/:id", async (c) => {
 // --- Médias ---------------------------------------------------------------
 interface MediaRow {
   id: string;
+  name: string;
+  original_name: string | null;
   storage_key: string;
   mime: string;
   width: number | null;
@@ -1227,13 +1569,29 @@ interface MediaRow {
   alt_text: string | null;
   caption: string | null;
   created_at: Date | string;
+  updated_at: Date | string;
+  thumb_key: string | null;
+  checksum: unknown;
   uploaded_by_username: string | null;
   usage_count: number;
 }
 
+function checksumToHex(value: unknown): string | null {
+  if (!value) return null;
+  if (value instanceof Uint8Array) return bytesToHex(value);
+  if (typeof value === "string") {
+    const raw = value.startsWith("\\x") ? value.slice(2) : value;
+    return /^[0-9a-f]+$/i.test(raw) ? raw.toLowerCase() : null;
+  }
+  return null;
+}
+
 function mapMedia(row: MediaRow) {
+  const updatedAt = iso(row.updated_at);
   return {
     id: row.id,
+    name: row.name,
+    originalName: row.original_name,
     storageKey: row.storage_key,
     mime: row.mime,
     width: row.width,
@@ -1242,28 +1600,32 @@ function mapMedia(row: MediaRow) {
     altText: row.alt_text,
     caption: row.caption,
     createdAt: iso(row.created_at),
+    updatedAt,
     uploadedByUsername: row.uploaded_by_username,
     usageCount: Number(row.usage_count ?? 0),
     url: `/api/media/${row.id}`,
+    thumbUrl: row.thumb_key
+      ? `/api/media/${row.id}?variant=thumb&v=${encodeURIComponent(updatedAt ?? "")}`
+      : null,
+    checksum: checksumToHex(row.checksum),
   };
 }
 
 const MEDIA_SELECT = `
-  SELECT m.id, m.storage_key, m.mime, m.width, m.height, m.size_bytes, m.alt_text, m.caption,
-         m.created_at, u.username::text AS uploaded_by_username,
+  SELECT m.id, m.name, m.original_name, m.storage_key, m.mime, m.width, m.height, m.size_bytes,
+         m.alt_text, m.caption, m.created_at, m.updated_at, m.thumb_key, m.checksum,
+         u.username::text AS uploaded_by_username,
          (SELECT count(*)::int FROM infoboule.media_links ml WHERE ml.media_id = m.id) AS usage_count
     FROM infoboule.media m
     LEFT JOIN infoboule.users u ON u.id = m.uploaded_by
 `;
 
-adminContentRoutes.get("/media", async (c) => {
-  const db = c.get("db");
-  const { rows } = await db.query<MediaRow>(`${MEDIA_SELECT} ORDER BY m.created_at DESC LIMIT 300`);
-  return c.json({ media: rows.map(mapMedia) });
-});
-
-adminContentRoutes.post("/media", async (c) => {
-  const db = c.get("db");
+async function readUploadedImage(c: Context<AppEnv>): Promise<{
+  form: FormData;
+  file: File;
+  bytes: Uint8Array;
+  detected: NonNullable<ReturnType<typeof detectImage>>;
+}> {
   let form: FormData;
   try {
     form = await c.req.formData();
@@ -1287,28 +1649,204 @@ adminContentRoutes.post("/media", async (c) => {
       "Format d'image non reconnu. Formats acceptés : JPEG, PNG, WebP (vérifiés à partir du contenu réel).",
     );
   }
-  const altTextRaw = form.get("altText");
-  const captionRaw = form.get("caption");
-  const altText = typeof altTextRaw === "string" && altTextRaw.trim() ? altTextRaw.trim() : null;
-  const caption = typeof captionRaw === "string" && captionRaw.trim() ? captionRaw.trim() : null;
-  if (altText && altText.length > 300) throw new ApiError(400, "validation_error", "Texte alternatif trop long (300 caractères max).");
-  if (caption && caption.length > 500) throw new ApiError(400, "validation_error", "Légende trop longue (500 caractères max).");
+  return { form, file, bytes, detected };
+}
+
+function parseMediaTextFields(
+  form: FormData,
+  existing: { altText?: string | null; caption?: string | null; name?: string } = {},
+): { altText: string | null; caption: string | null; name: string | null } {
+  const read = (key: string): string | null | undefined => {
+    if (!form.has(key)) return undefined;
+    const raw = form.get(key);
+    if (raw === null) return null;
+    if (typeof raw !== "string") return undefined;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+  const altRaw = read("altText");
+  const captionRaw = read("caption");
+  const nameRaw = read("name");
+  const altText = altRaw === undefined ? existing.altText ?? null : altRaw;
+  const caption = captionRaw === undefined ? existing.caption ?? null : captionRaw;
+  if (altText && altText.length > 300) {
+    throw new ApiError(400, "validation_error", "Texte alternatif trop long (300 caractères max).");
+  }
+  if (caption && caption.length > 500) {
+    throw new ApiError(400, "validation_error", "Légende trop longue (500 caractères max).");
+  }
+  let name: string | null = nameRaw === undefined ? existing.name ?? null : nameRaw;
+  if (nameRaw !== undefined && nameRaw === null) {
+    throw new ApiError(400, "validation_error", "Le nom du média ne peut pas être vide.");
+  }
+  if (name !== null) {
+    name = name.replace(/\s+/g, " ");
+    if (name.length > 120) {
+      throw new ApiError(400, "validation_error", "Nom trop long (120 caractères max).");
+    }
+  }
+  return { altText, caption, name };
+}
+
+function defaultMediaName(fileName: string, altText: string | null): string {
+  const base = (fileName.split(/[\\/]/).pop() ?? "").replace(/\.[^.]+$/, "").trim();
+  const candidate = base || (altText ?? "").trim() || "Média";
+  return candidate.slice(0, 120);
+}
+
+interface DuplicateMedia {
+  id: string;
+  name: string;
+  alt_text: string | null;
+  caption: string | null;
+  mime: string;
+}
+
+async function findDuplicateMedia(
+  db: Client,
+  checksum: Uint8Array,
+  excludeId: string | null = null,
+): Promise<DuplicateMedia | null> {
+  const { rows } = await db.query<DuplicateMedia>(
+    `SELECT id, name, alt_text, caption, mime FROM infoboule.media
+      WHERE checksum = $1::bytea AND ($2::uuid IS NULL OR id <> $2::uuid)`,
+    [toBytea(checksum), excludeId],
+  );
+  return rows[0] ?? null;
+}
+
+function duplicateMediaError(duplicate: DuplicateMedia): ApiError {
+  return new ApiError(
+    409,
+    "duplicate_media",
+    "Ce fichier est déjà présent dans la médiathèque.",
+    {
+      mediaId: duplicate.id,
+      name: duplicate.name,
+      altText: duplicate.alt_text,
+      caption: duplicate.caption,
+      mime: duplicate.mime,
+      url: `/api/media/${duplicate.id}`,
+    },
+  );
+}
+
+adminContentRoutes.get("/media", async (c) => {
+  const db = c.get("db");
+  const q = (c.req.query("q") ?? "").trim().slice(0, 120);
+  const unused = c.req.query("unused") === "1" || c.req.query("unused") === "true";
+  const { rows } = await db.query<MediaRow>(
+    `${MEDIA_SELECT}
+      WHERE ($1::text = '' OR m.name ILIKE '%' || $1 || '%'
+             OR COALESCE(m.alt_text, '') ILIKE '%' || $1 || '%'
+             OR COALESCE(m.original_name, '') ILIKE '%' || $1 || '%')
+        AND ($2::boolean = false OR NOT EXISTS (
+              SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id
+            ))
+      ORDER BY m.created_at DESC
+      LIMIT 300`,
+    [q, unused],
+  );
+  return c.json({ media: rows.map(mapMedia) });
+});
+
+adminContentRoutes.get("/media/:id/usage", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const exists = await db.query(`SELECT 1 FROM infoboule.media WHERE id = $1`, [id]);
+  if ((exists.rowCount ?? 0) === 0) throw notFound("Média introuvable.");
+  const { rows } = await db.query<{
+    type: "page" | "article";
+    id: string;
+    title: string;
+    status: "draft" | "published";
+    context: string;
+    url: string;
+  }>(
+    `SELECT 'page'::text AS type, p.id, p.title, p.status::text AS status,
+            (d.title || ' · ' || c.title) AS context,
+            ('/docs/' || t.slug::text || '/' || d.slug::text || '/' || c.slug::text || '/' || p.slug::text) AS url
+       FROM infoboule.media_links ml
+       JOIN infoboule.pages p ON p.id = ml.page_id
+       JOIN infoboule.chapters c ON c.id = p.chapter_id
+       JOIN infoboule.documentations d ON d.id = c.documentation_id
+       JOIN infoboule.technologies t ON t.id = d.technology_id
+      WHERE ml.media_id = $1
+     UNION ALL
+     SELECT 'article'::text AS type, a.id, a.title, a.status::text AS status,
+            'Article' AS context,
+            ('/articles/' || a.slug::text) AS url
+       FROM infoboule.media_links ml
+       JOIN infoboule.articles a ON a.id = ml.article_id
+      WHERE ml.media_id = $1
+     ORDER BY type, title`,
+    [id],
+  );
+  return c.json({ usage: rows });
+});
+
+adminContentRoutes.post("/media", async (c) => {
+  const db = c.get("db");
+  const { form, file, bytes, detected } = await readUploadedImage(c);
+  const checksum = await sha256(bytes);
+  const duplicate = await findDuplicateMedia(db, checksum);
+  if (duplicate) throw duplicateMediaError(duplicate);
+  const parsed = parseMediaTextFields(form);
+  const name = parsed.name ?? defaultMediaName(file.name, parsed.altText);
+  const originalName = file.name && file.name.trim() ? file.name.trim().slice(0, 255) : null;
+  const prepared = await prepareMedia(bytes, detected);
 
   const key = `${crypto.randomUUID()}.${detected.ext}`;
-  await storagePut(c.env, "media", key, bytes, detected.mime);
+  await storagePut(c.env, "media", key, prepared.bytes, prepared.mime);
+  let thumbKey: string | null = null;
+  if (prepared.thumb) {
+    thumbKey = `thumb-${crypto.randomUUID()}.jpg`;
+    try {
+      await storagePut(c.env, "media", thumbKey, prepared.thumb.bytes, "image/jpeg");
+    } catch (error) {
+      await storageDelete(c.env, "media", key);
+      throw error;
+    }
+  }
   let mediaId: string;
   try {
     const { rows } = await db.query<{ id: string }>(
-      `INSERT INTO infoboule.media (storage_key, mime, width, height, size_bytes, alt_text, caption, uploaded_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [key, detected.mime, detected.width, detected.height, bytes.length, altText, caption, c.get("user")?.id ?? null],
+      `INSERT INTO infoboule.media
+         (storage_key, mime, width, height, size_bytes, alt_text, caption, uploaded_by,
+          name, original_name, checksum, thumb_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::bytea, $12)
+       RETURNING id`,
+      [
+        key,
+        prepared.mime,
+        prepared.width,
+        prepared.height,
+        prepared.bytes.length,
+        parsed.altText,
+        parsed.caption,
+        c.get("user")?.id ?? null,
+        name,
+        originalName,
+        toBytea(checksum),
+        thumbKey,
+      ],
     );
     mediaId = rows[0]!.id;
   } catch (error) {
     await storageDelete(c.env, "media", key);
+    if (thumbKey) await storageDelete(c.env, "media", thumbKey);
+    if (pgError(error).code === "23505") {
+      const existing = await findDuplicateMedia(db, checksum);
+      throw existing ? duplicateMediaError(existing) : new ApiError(409, "media_conflict", "Conflit de média.");
+    }
     throw error;
   }
-  await logAudit(c, "content", "content.media_uploaded", "media", mediaId, { mime: detected.mime, size: bytes.length });
+  await logAudit(c, "content", "content.media_uploaded", "media", mediaId, {
+    mime: prepared.mime,
+    size: prepared.bytes.length,
+    compressed: prepared.compressed,
+    hasThumb: Boolean(thumbKey),
+  });
   const { rows } = await db.query<MediaRow>(`${MEDIA_SELECT} WHERE m.id = $1`, [mediaId]);
   return c.json({ media: mapMedia(rows[0]!) }, 201);
 });
@@ -1318,20 +1856,122 @@ adminContentRoutes.patch("/media/:id", async (c) => {
   const id = assertUuid(c.req.param("id"));
   const body = await parseBody(
     c,
-    z.object({ altText: nullableText(300), caption: nullableText(500) }),
+    z.object({
+      name: z
+        .string()
+        .trim()
+        .min(1, "Le nom du média ne peut pas être vide.")
+        .max(120, "Nom trop long (120 caractères max).")
+        .optional(),
+      altText: nullableText(300),
+      caption: nullableText(500),
+    }),
   );
-  const { rows } = await db.query<{ alt_text: string | null; caption: string | null }>(
-    `SELECT alt_text, caption FROM infoboule.media WHERE id = $1`,
+  const { rows } = await db.query<{
+    name: string;
+    alt_text: string | null;
+    caption: string | null;
+  }>(`SELECT name, alt_text, caption FROM infoboule.media WHERE id = $1`, [id]);
+  const existing = rows[0];
+  if (!existing) throw notFound("Média introuvable.");
+  const name = body.name === undefined ? existing.name : body.name.replace(/\s+/g, " ");
+  await db.query(
+    `UPDATE infoboule.media SET name = $2, alt_text = $3, caption = $4 WHERE id = $1`,
+    [
+      id,
+      name,
+      body.altText === undefined ? existing.alt_text : body.altText,
+      body.caption === undefined ? existing.caption : body.caption,
+    ],
+  );
+  await logAudit(c, "content", "content.media_updated", "media", id);
+  const { rows: updated } = await db.query<MediaRow>(`${MEDIA_SELECT} WHERE m.id = $1`, [id]);
+  return c.json({ media: mapMedia(updated[0]!) });
+});
+
+adminContentRoutes.post("/media/:id/replace", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const { rows } = await db.query<{
+    storage_key: string;
+    thumb_key: string | null;
+    name: string;
+    alt_text: string | null;
+    caption: string | null;
+  }>(
+    `SELECT storage_key, thumb_key, name, alt_text, caption FROM infoboule.media WHERE id = $1`,
     [id],
   );
   const existing = rows[0];
   if (!existing) throw notFound("Média introuvable.");
-  await db.query(`UPDATE infoboule.media SET alt_text = $2, caption = $3 WHERE id = $1`, [
-    id,
-    body.altText === undefined ? existing.alt_text : body.altText,
-    body.caption === undefined ? existing.caption : body.caption,
-  ]);
-  await logAudit(c, "content", "content.media_updated", "media", id);
+  const { form, file, bytes, detected } = await readUploadedImage(c);
+  const checksum = await sha256(bytes);
+  const duplicate = await findDuplicateMedia(db, checksum, id);
+  if (duplicate) throw duplicateMediaError(duplicate);
+  const parsed = parseMediaTextFields(form, {
+    name: existing.name,
+    altText: existing.alt_text,
+    caption: existing.caption,
+  });
+  const name = parsed.name ?? existing.name;
+  const originalName = file.name && file.name.trim() ? file.name.trim().slice(0, 255) : null;
+  const prepared = await prepareMedia(bytes, detected);
+
+  const key = `${crypto.randomUUID()}.${detected.ext}`;
+  await storagePut(c.env, "media", key, prepared.bytes, prepared.mime);
+  let thumbKey: string | null = null;
+  if (prepared.thumb) {
+    thumbKey = `thumb-${crypto.randomUUID()}.jpg`;
+    try {
+      await storagePut(c.env, "media", thumbKey, prepared.thumb.bytes, "image/jpeg");
+    } catch (error) {
+      await storageDelete(c.env, "media", key);
+      throw error;
+    }
+  }
+  try {
+    await db.query(
+      `UPDATE infoboule.media
+          SET storage_key = $2, mime = $3, width = $4, height = $5, size_bytes = $6,
+              checksum = $7::bytea, thumb_key = $8, original_name = $9,
+              name = $10, alt_text = $11, caption = $12
+        WHERE id = $1`,
+      [
+        id,
+        key,
+        prepared.mime,
+        prepared.width,
+        prepared.height,
+        prepared.bytes.length,
+        toBytea(checksum),
+        thumbKey,
+        originalName,
+        name,
+        parsed.altText,
+        parsed.caption,
+      ],
+    );
+  } catch (error) {
+    await storageDelete(c.env, "media", key);
+    if (thumbKey) await storageDelete(c.env, "media", thumbKey);
+    if (pgError(error).code === "23505") {
+      const other = await findDuplicateMedia(db, checksum, id);
+      throw other ? duplicateMediaError(other) : new ApiError(409, "media_conflict", "Conflit de média.");
+    }
+    throw error;
+  }
+  if (existing.storage_key && existing.storage_key !== key) {
+    await storageDelete(c.env, "media", existing.storage_key);
+  }
+  if (existing.thumb_key && existing.thumb_key !== thumbKey) {
+    await storageDelete(c.env, "media", existing.thumb_key);
+  }
+  await logAudit(c, "content", "content.media_replaced", "media", id, {
+    mime: prepared.mime,
+    size: prepared.bytes.length,
+    compressed: prepared.compressed,
+    hasThumb: Boolean(thumbKey),
+  });
   const { rows: updated } = await db.query<MediaRow>(`${MEDIA_SELECT} WHERE m.id = $1`, [id]);
   return c.json({ media: mapMedia(updated[0]!) });
 });
@@ -1339,8 +1979,12 @@ adminContentRoutes.patch("/media/:id", async (c) => {
 adminContentRoutes.delete("/media/:id", async (c) => {
   const db = c.get("db");
   const id = assertUuid(c.req.param("id"));
-  const { rows } = await db.query<{ storage_key: string; usage_count: number }>(
-    `SELECT m.storage_key,
+  const { rows } = await db.query<{
+    storage_key: string;
+    thumb_key: string | null;
+    usage_count: number;
+  }>(
+    `SELECT m.storage_key, m.thumb_key,
             (SELECT count(*)::int FROM infoboule.media_links ml WHERE ml.media_id = m.id) AS usage_count
        FROM infoboule.media m WHERE m.id = $1`,
     [id],
@@ -1356,8 +2000,767 @@ adminContentRoutes.delete("/media/:id", async (c) => {
   }
   await db.query(`DELETE FROM infoboule.media WHERE id = $1`, [id]);
   await storageDelete(c.env, "media", media.storage_key);
+  if (media.thumb_key) await storageDelete(c.env, "media", media.thumb_key);
   await logAudit(c, "content", "content.media_deleted", "media", id);
   return c.json({ ok: true });
+});
+
+// --- V3 : arborescence, duplication, réorganisation, historique -----------
+
+adminContentRoutes.get("/ide/tree", async (c) => {
+  const db = c.get("db");
+  const technologiesQuery = db.query<{
+    id: string;
+    name: string;
+    slug: string;
+    description: string | null;
+    sort_order: number;
+  }>(`SELECT id, name::text AS name, slug::text AS slug, description, sort_order
+        FROM infoboule.technologies ORDER BY sort_order, name`);
+  const docsQuery = db.query<{
+    id: string;
+    technology_id: string;
+    title: string;
+    slug: string;
+    description: string | null;
+    access_level: AccessLevel;
+    status: "draft" | "published" | "archived";
+    published_at: Date | string | null;
+    sort_order: number;
+  }>(
+    `SELECT id, technology_id, title, slug::text AS slug, description, access_level, status,
+            published_at, sort_order
+       FROM infoboule.documentations ORDER BY sort_order, title`,
+  );
+  const chaptersQuery = db.query<{
+    id: string;
+    documentation_id: string;
+    title: string;
+    slug: string;
+    sort_order: number;
+  }>(
+    `SELECT id, documentation_id, title, slug::text AS slug, sort_order
+       FROM infoboule.chapters ORDER BY sort_order, title`,
+  );
+  const pagesQuery = db.query<{
+    id: string;
+    chapter_id: string;
+    title: string;
+    slug: string;
+    access_level: AccessLevel;
+    status: "draft" | "published";
+    sort_order: number;
+    scheduled_at: Date | string | null;
+    updated_at: Date | string;
+  }>(
+    `SELECT id, chapter_id, title, slug::text AS slug, access_level, status, sort_order,
+            scheduled_at, updated_at
+       FROM infoboule.pages ORDER BY sort_order, title`,
+  );
+  const articlesQuery = db.query<{
+    id: string;
+    title: string;
+    slug: string;
+    excerpt: string | null;
+    access_level: AccessLevel;
+    status: "draft" | "published";
+    published_at: Date | string | null;
+    scheduled_at: Date | string | null;
+    updated_at: Date | string;
+    category_ids: string[];
+    tag_ids: string[];
+  }>(
+    `SELECT a.id, a.title, a.slug::text AS slug, a.excerpt, a.access_level, a.status,
+            a.published_at, a.scheduled_at, a.updated_at,
+            (SELECT COALESCE(array_agg(ac.category_id), '{}') FROM infoboule.article_categories ac
+              WHERE ac.article_id = a.id) AS category_ids,
+            (SELECT COALESCE(array_agg(at.tag_id), '{}') FROM infoboule.article_tags at
+              WHERE at.article_id = a.id) AS tag_ids
+       FROM infoboule.articles a
+      ORDER BY a.updated_at DESC
+      LIMIT 500`,
+  );
+  const mediaCountsQuery = db.query<{ total: number; unused: number }>(
+    `SELECT count(*)::int AS total,
+            count(*) FILTER (WHERE NOT EXISTS (
+              SELECT 1 FROM infoboule.media_links ml WHERE ml.media_id = m.id
+            ))::int AS unused
+       FROM infoboule.media m`,
+  );
+  const [technologiesRes, docsRes, chaptersRes, pagesRes, articlesRes, mediaRes] = await Promise.all([
+    technologiesQuery,
+    docsQuery,
+    chaptersQuery,
+    pagesQuery,
+    articlesQuery,
+    mediaCountsQuery,
+  ]);
+
+  const pagesByChapter = new Map<string, Array<Record<string, unknown>>>();
+  for (const page of pagesRes.rows) {
+    const list = pagesByChapter.get(page.chapter_id) ?? [];
+    list.push({
+      id: page.id,
+      chapterId: page.chapter_id,
+      title: page.title,
+      slug: page.slug,
+      accessLevel: page.access_level,
+      status: page.status,
+      sortOrder: page.sort_order,
+      scheduledAt: iso(page.scheduled_at),
+      updatedAt: iso(page.updated_at),
+    });
+    pagesByChapter.set(page.chapter_id, list);
+  }
+  const chaptersByDoc = new Map<string, Array<Record<string, unknown>>>();
+  for (const chapter of chaptersRes.rows) {
+    const list = chaptersByDoc.get(chapter.documentation_id) ?? [];
+    list.push({
+      id: chapter.id,
+      documentationId: chapter.documentation_id,
+      title: chapter.title,
+      slug: chapter.slug,
+      sortOrder: chapter.sort_order,
+      pages: pagesByChapter.get(chapter.id) ?? [],
+    });
+    chaptersByDoc.set(chapter.documentation_id, list);
+  }
+  const docsByTech = new Map<string, Array<Record<string, unknown>>>();
+  for (const doc of docsRes.rows) {
+    const list = docsByTech.get(doc.technology_id) ?? [];
+    list.push({
+      id: doc.id,
+      technologyId: doc.technology_id,
+      title: doc.title,
+      slug: doc.slug,
+      description: doc.description,
+      accessLevel: doc.access_level,
+      status: doc.status,
+      sortOrder: doc.sort_order,
+      publishedAt: iso(doc.published_at),
+      chapters: chaptersByDoc.get(doc.id) ?? [],
+    });
+    docsByTech.set(doc.technology_id, list);
+  }
+
+  return c.json({
+    technologies: technologiesRes.rows.map((tech) => ({
+      id: tech.id,
+      name: tech.name,
+      slug: tech.slug,
+      description: tech.description,
+      sortOrder: tech.sort_order,
+      documentations: docsByTech.get(tech.id) ?? [],
+    })),
+    articles: articlesRes.rows.map((article) => ({
+      id: article.id,
+      title: article.title,
+      slug: article.slug,
+      excerpt: article.excerpt,
+      accessLevel: article.access_level,
+      status: article.status,
+      publishedAt: iso(article.published_at),
+      scheduledAt: iso(article.scheduled_at),
+      updatedAt: iso(article.updated_at) ?? new Date().toISOString(),
+      categoryIds: article.category_ids ?? [],
+      tagIds: article.tag_ids ?? [],
+    })),
+    mediaCount: mediaRes.rows[0]?.total ?? 0,
+    mediaUnusedCount: mediaRes.rows[0]?.unused ?? 0,
+  });
+});
+
+const reorderSchema = z.object({
+  type: z.enum(["technology", "documentation", "chapter", "page"]),
+  parentId: z.string().nullable().optional(),
+  ids: z.array(z.string()).max(1000),
+});
+
+adminContentRoutes.post("/ide/reorder", async (c) => {
+  const db = c.get("db");
+  const body = await parseBody(c, reorderSchema);
+  const ids = body.ids.map((value) => assertUuid(value));
+  const parentId = body.parentId ? assertUuid(body.parentId) : null;
+  if (body.type !== "technology" && !parentId) {
+    throw new ApiError(400, "validation_error", "Parent requis pour cette réorganisation.");
+  }
+  await withTransaction(db, async () => {
+    for (let index = 0; index < ids.length; index += 1) {
+      const id = ids[index]!;
+      const sortOrder = index + 1;
+      let result;
+      if (body.type === "technology") {
+        result = await db.query(
+          `UPDATE infoboule.technologies SET sort_order = $2 WHERE id = $1`,
+          [id, sortOrder],
+        );
+      } else if (body.type === "documentation") {
+        result = await db.query(
+          `UPDATE infoboule.documentations SET sort_order = $3 WHERE id = $1 AND technology_id = $2`,
+          [id, parentId, sortOrder],
+        );
+      } else if (body.type === "chapter") {
+        result = await db.query(
+          `UPDATE infoboule.chapters SET sort_order = $3 WHERE id = $1 AND documentation_id = $2`,
+          [id, parentId, sortOrder],
+        );
+      } else {
+        result = await db.query(
+          `UPDATE infoboule.pages SET sort_order = $3 WHERE id = $1 AND chapter_id = $2`,
+          [id, parentId, sortOrder],
+        );
+      }
+      if ((result.rowCount ?? 0) === 0) {
+        throw new ApiError(400, "invalid_reorder", "Élément introuvable ou rattaché à un autre parent.");
+      }
+    }
+    await logAudit(c, "content", "content.reordered", body.type, parentId, { count: ids.length });
+  });
+  return c.json({ ok: true });
+});
+
+function uniqueCopySlug(base: string, existing: Set<string>): string {
+  const pick = (suffix: string): string => {
+    const stem = base.slice(0, Math.max(1, 100 - suffix.length)).replace(/-+$/g, "");
+    return `${stem || "copie"}${suffix}`;
+  };
+  let candidate = pick("-copie");
+  if (!existing.has(candidate)) return candidate;
+  for (let index = 2; index < 10000; index += 1) {
+    candidate = pick(`-copie-${index}`);
+    if (!existing.has(candidate)) return candidate;
+  }
+  return pick(`-copie-${crypto.randomUUID().slice(0, 8)}`);
+}
+
+const duplicateSchema = z.object({
+  type: z.enum(["technology", "documentation", "chapter", "page", "article"]),
+  id: z.string(),
+});
+
+adminContentRoutes.post("/ide/duplicate", async (c) => {
+  const db = c.get("db");
+  const body = await parseBody(c, duplicateSchema);
+  const sourceId = assertUuid(body.id);
+  const actorId = c.get("user")?.id ?? null;
+  let newId = "";
+
+  if (body.type === "page") {
+    const { rows } = await db.query<{
+      chapter_id: string;
+      title: string;
+      slug: string;
+      content_md: string;
+      content_html: string;
+      toc: unknown;
+      access_level: AccessLevel;
+    }>(
+      `SELECT chapter_id, title, slug::text AS slug, content_md, content_html, toc, access_level
+         FROM infoboule.pages WHERE id = $1`,
+      [sourceId],
+    );
+    const source = rows[0];
+    if (!source) throw notFound("Page introuvable.");
+    await withTransaction(db, async () => {
+      const existing = await db.query<{ slug: string }>(
+        `SELECT slug::text AS slug FROM infoboule.pages WHERE chapter_id = $1`,
+        [source.chapter_id],
+      );
+      const slug = uniqueCopySlug(source.slug, new Set(existing.rows.map((row) => row.slug)));
+      const next = await db.query<{ next: number }>(
+        `SELECT COALESCE(MAX(sort_order), 0) + 1 AS next FROM infoboule.pages WHERE chapter_id = $1`,
+        [source.chapter_id],
+      );
+      const inserted = await db.query<{ id: string }>(
+        `INSERT INTO infoboule.pages
+           (chapter_id, title, slug, content_md, content_html, toc, access_level, status, published_at,
+            sort_order, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'draft', NULL, $8, $9)
+         RETURNING id`,
+        [
+          source.chapter_id,
+          `${source.title} (copie)`.slice(0, 160),
+          slug,
+          source.content_md,
+          source.content_html,
+          JSON.stringify(asToc(source.toc)),
+          source.access_level,
+          next.rows[0]?.next ?? 1,
+          actorId,
+        ],
+      );
+      newId = inserted.rows[0]!.id;
+      await syncMediaLinks(db, { pageId: newId }, source.content_html);
+      await snapshotPageRevision(db, newId, actorId, "new");
+      await logAudit(c, "content", "content.page_duplicated", "page", newId, { sourceId });
+    });
+    return c.json({ ok: true, id: newId, type: "page" }, 201);
+  }
+
+  if (body.type === "article") {
+    const { rows } = await db.query<{
+      title: string;
+      slug: string;
+      excerpt: string | null;
+      content_md: string;
+      content_html: string;
+      toc: unknown;
+      access_level: AccessLevel;
+    }>(
+      `SELECT title, slug::text AS slug, excerpt, content_md, content_html, toc, access_level
+         FROM infoboule.articles WHERE id = $1`,
+      [sourceId],
+    );
+    const source = rows[0];
+    if (!source) throw notFound("Article introuvable.");
+    await withTransaction(db, async () => {
+      const existing = await db.query<{ slug: string }>(
+        `SELECT slug::text AS slug FROM infoboule.articles`,
+      );
+      const slug = uniqueCopySlug(source.slug, new Set(existing.rows.map((row) => row.slug)));
+      const inserted = await db.query<{ id: string }>(
+        `INSERT INTO infoboule.articles
+           (title, slug, excerpt, content_md, content_html, toc, access_level, status, published_at, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'draft', NULL, $8)
+         RETURNING id`,
+        [
+          `${source.title} (copie)`.slice(0, 160),
+          slug,
+          source.excerpt,
+          source.content_md,
+          source.content_html,
+          JSON.stringify(asToc(source.toc)),
+          source.access_level,
+          actorId,
+        ],
+      );
+      newId = inserted.rows[0]!.id;
+      const categories = await db.query<{ category_id: string }>(
+        `SELECT category_id FROM infoboule.article_categories WHERE article_id = $1`,
+        [sourceId],
+      );
+      const tags = await db.query<{ tag_id: string }>(
+        `SELECT tag_id FROM infoboule.article_tags WHERE article_id = $1`,
+        [sourceId],
+      );
+      await replaceArticleTerms(
+        db,
+        "article_categories",
+        "category_id",
+        "categories",
+        newId,
+        categories.rows.map((row) => row.category_id),
+      );
+      await replaceArticleTerms(
+        db,
+        "article_tags",
+        "tag_id",
+        "tags",
+        newId,
+        tags.rows.map((row) => row.tag_id),
+      );
+      await syncMediaLinks(db, { articleId: newId }, source.content_html);
+      await snapshotArticleRevision(db, newId, actorId, "new");
+      await logAudit(c, "content", "content.article_duplicated", "article", newId, { sourceId });
+    });
+    return c.json({ ok: true, id: newId, type: "article" }, 201);
+  }
+
+  if (body.type === "chapter") {
+    const { rows } = await db.query<{
+      documentation_id: string;
+      title: string;
+      slug: string;
+    }>(`SELECT documentation_id, title, slug::text AS slug FROM infoboule.chapters WHERE id = $1`, [sourceId]);
+    const source = rows[0];
+    if (!source) throw notFound("Chapitre introuvable.");
+    await withTransaction(db, async () => {
+      const existing = await db.query<{ slug: string }>(
+        `SELECT slug::text AS slug FROM infoboule.chapters WHERE documentation_id = $1`,
+        [source.documentation_id],
+      );
+      const slug = uniqueCopySlug(source.slug, new Set(existing.rows.map((row) => row.slug)));
+      const next = await db.query<{ next: number }>(
+        `SELECT COALESCE(MAX(sort_order), 0) + 1 AS next FROM infoboule.chapters WHERE documentation_id = $1`,
+        [source.documentation_id],
+      );
+      const inserted = await db.query<{ id: string }>(
+        `INSERT INTO infoboule.chapters (documentation_id, title, slug, sort_order)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [source.documentation_id, `${source.title} (copie)`.slice(0, 160), slug, next.rows[0]?.next ?? 1],
+      );
+      newId = inserted.rows[0]!.id;
+      const pages = await db.query<{
+        title: string;
+        slug: string;
+        content_md: string;
+        content_html: string;
+        toc: unknown;
+        access_level: AccessLevel;
+        sort_order: number;
+      }>(
+        `SELECT title, slug::text AS slug, content_md, content_html, toc, access_level, sort_order
+           FROM infoboule.pages WHERE chapter_id = $1 ORDER BY sort_order, title`,
+        [sourceId],
+      );
+      for (const page of pages.rows) {
+        const pageInsert = await db.query<{ id: string }>(
+          `INSERT INTO infoboule.pages
+             (chapter_id, title, slug, content_md, content_html, toc, access_level, status, published_at,
+              sort_order, updated_by)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'draft', NULL, $8, $9)
+           RETURNING id`,
+          [
+            newId,
+            page.title,
+            page.slug,
+            page.content_md,
+            page.content_html,
+            JSON.stringify(asToc(page.toc)),
+            page.access_level,
+            page.sort_order,
+            actorId,
+          ],
+        );
+        const pageId = pageInsert.rows[0]!.id;
+        await syncMediaLinks(db, { pageId }, page.content_html);
+        await snapshotPageRevision(db, pageId, actorId, "new");
+      }
+      await logAudit(c, "content", "content.chapter_duplicated", "chapter", newId, { sourceId });
+    });
+    return c.json({ ok: true, id: newId, type: "chapter" }, 201);
+  }
+
+  if (body.type === "documentation") {
+    const { rows } = await db.query<{
+      technology_id: string;
+      title: string;
+      slug: string;
+      description: string | null;
+      access_level: AccessLevel;
+    }>(
+      `SELECT technology_id, title, slug::text AS slug, description, access_level
+         FROM infoboule.documentations WHERE id = $1`,
+      [sourceId],
+    );
+    const source = rows[0];
+    if (!source) throw notFound("Documentation introuvable.");
+    await withTransaction(db, async () => {
+      const existing = await db.query<{ slug: string }>(
+        `SELECT slug::text AS slug FROM infoboule.documentations WHERE technology_id = $1`,
+        [source.technology_id],
+      );
+      const slug = uniqueCopySlug(source.slug, new Set(existing.rows.map((row) => row.slug)));
+      const next = await db.query<{ next: number }>(
+        `SELECT COALESCE(MAX(sort_order), 0) + 1 AS next FROM infoboule.documentations WHERE technology_id = $1`,
+        [source.technology_id],
+      );
+      const inserted = await db.query<{ id: string }>(
+        `INSERT INTO infoboule.documentations
+           (technology_id, title, slug, description, access_level, status, sort_order)
+         VALUES ($1, $2, $3, $4, $5, 'draft', $6)
+         RETURNING id`,
+        [
+          source.technology_id,
+          `${source.title} (copie)`.slice(0, 160),
+          slug,
+          source.description,
+          source.access_level,
+          next.rows[0]?.next ?? 1,
+        ],
+      );
+      newId = inserted.rows[0]!.id;
+      const chapters = await db.query<{
+        title: string;
+        slug: string;
+        sort_order: number;
+      }>(
+        `SELECT title, slug::text AS slug, sort_order FROM infoboule.chapters
+          WHERE documentation_id = $1 ORDER BY sort_order, title`,
+        [sourceId],
+      );
+      for (const chapter of chapters.rows) {
+        const chapterInsert = await db.query<{ id: string }>(
+          `INSERT INTO infoboule.chapters (documentation_id, title, slug, sort_order)
+           VALUES ($1, $2, $3, $4) RETURNING id`,
+          [newId, chapter.title, chapter.slug, chapter.sort_order],
+        );
+        const newChapterId = chapterInsert.rows[0]!.id;
+        const pages = await db.query<{
+          title: string;
+          slug: string;
+          content_md: string;
+          content_html: string;
+          toc: unknown;
+          access_level: AccessLevel;
+          sort_order: number;
+        }>(
+          `SELECT p.title, p.slug::text AS slug, p.content_md, p.content_html, p.toc, p.access_level, p.sort_order
+             FROM infoboule.pages p
+             JOIN infoboule.chapters c ON c.id = p.chapter_id
+            WHERE c.documentation_id = $1 AND c.slug::text = $2
+            ORDER BY p.sort_order, p.title`,
+          [sourceId, chapter.slug],
+        );
+        for (const page of pages.rows) {
+          const pageInsert = await db.query<{ id: string }>(
+            `INSERT INTO infoboule.pages
+               (chapter_id, title, slug, content_md, content_html, toc, access_level, status, published_at,
+                sort_order, updated_by)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'draft', NULL, $8, $9)
+             RETURNING id`,
+            [
+              newChapterId,
+              page.title,
+              page.slug,
+              page.content_md,
+              page.content_html,
+              JSON.stringify(asToc(page.toc)),
+              page.access_level,
+              page.sort_order,
+              actorId,
+            ],
+          );
+          const pageId = pageInsert.rows[0]!.id;
+          await syncMediaLinks(db, { pageId }, page.content_html);
+          await snapshotPageRevision(db, pageId, actorId, "new");
+        }
+      }
+      await logAudit(c, "content", "content.documentation_duplicated", "documentation", newId, { sourceId });
+    });
+    return c.json({ ok: true, id: newId, type: "documentation" }, 201);
+  }
+
+  // Technologie
+  const { rows } = await db.query<{
+    name: string;
+    slug: string;
+    description: string | null;
+  }>(`SELECT name::text AS name, slug::text AS slug, description FROM infoboule.technologies WHERE id = $1`, [
+    sourceId,
+  ]);
+  const source = rows[0];
+  if (!source) throw notFound("Technologie introuvable.");
+  await withTransaction(db, async () => {
+    const existing = await db.query<{ slug: string }>(`SELECT slug::text AS slug FROM infoboule.technologies`);
+    const slug = uniqueCopySlug(source.slug, new Set(existing.rows.map((row) => row.slug)));
+    const next = await db.query<{ next: number }>(
+      `SELECT COALESCE(MAX(sort_order), 0) + 1 AS next FROM infoboule.technologies`,
+    );
+    const inserted = await db.query<{ id: string }>(
+      `INSERT INTO infoboule.technologies (name, slug, description, sort_order)
+       VALUES ($1, $2, $3, $4) RETURNING id`,
+      [`${source.name} (copie)`.slice(0, 80), slug, source.description, next.rows[0]?.next ?? 1],
+    );
+    newId = inserted.rows[0]!.id;
+    const docs = await db.query<{
+      title: string;
+      slug: string;
+      description: string | null;
+      access_level: AccessLevel;
+      sort_order: number;
+    }>(
+      `SELECT title, slug::text AS slug, description, access_level, sort_order
+         FROM infoboule.documentations WHERE technology_id = $1 ORDER BY sort_order, title`,
+      [sourceId],
+    );
+    for (const doc of docs.rows) {
+      const docInsert = await db.query<{ id: string }>(
+        `INSERT INTO infoboule.documentations
+           (technology_id, title, slug, description, access_level, status, sort_order)
+         VALUES ($1, $2, $3, $4, $5, 'draft', $6) RETURNING id`,
+        [newId, doc.title, doc.slug, doc.description, doc.access_level, doc.sort_order],
+      );
+      const newDocId = docInsert.rows[0]!.id;
+      const sourceChapters = await db.query<{
+        id: string;
+        title: string;
+        slug: string;
+        sort_order: number;
+      }>(
+        `SELECT c.id, c.title, c.slug::text AS slug, c.sort_order
+           FROM infoboule.chapters c
+           JOIN infoboule.documentations d ON d.id = c.documentation_id
+          WHERE d.technology_id = $1 AND d.slug::text = $2
+          ORDER BY c.sort_order, c.title`,
+        [sourceId, doc.slug],
+      );
+      for (const chapter of sourceChapters.rows) {
+        const chapterInsert = await db.query<{ id: string }>(
+          `INSERT INTO infoboule.chapters (documentation_id, title, slug, sort_order)
+           VALUES ($1, $2, $3, $4) RETURNING id`,
+          [newDocId, chapter.title, chapter.slug, chapter.sort_order],
+        );
+        const newChapterId = chapterInsert.rows[0]!.id;
+        const pages = await db.query<{
+          title: string;
+          slug: string;
+          content_md: string;
+          content_html: string;
+          toc: unknown;
+          access_level: AccessLevel;
+          sort_order: number;
+        }>(
+          `SELECT title, slug::text AS slug, content_md, content_html, toc, access_level, sort_order
+             FROM infoboule.pages WHERE chapter_id = $1 ORDER BY sort_order, title`,
+          [chapter.id],
+        );
+        for (const page of pages.rows) {
+          const pageInsert = await db.query<{ id: string }>(
+            `INSERT INTO infoboule.pages
+               (chapter_id, title, slug, content_md, content_html, toc, access_level, status, published_at,
+                sort_order, updated_by)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'draft', NULL, $8, $9)
+             RETURNING id`,
+            [
+              newChapterId,
+              page.title,
+              page.slug,
+              page.content_md,
+              page.content_html,
+              JSON.stringify(asToc(page.toc)),
+              page.access_level,
+              page.sort_order,
+              actorId,
+            ],
+          );
+          const pageId = pageInsert.rows[0]!.id;
+          await syncMediaLinks(db, { pageId }, page.content_html);
+          await snapshotPageRevision(db, pageId, actorId, "new");
+        }
+      }
+    }
+    await logAudit(c, "content", "content.technology_duplicated", "technology", newId, { sourceId });
+  });
+  return c.json({ ok: true, id: newId, type: "technology" }, 201);
+});
+
+adminContentRoutes.get("/pages/:id/revisions", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const exists = await db.query(`SELECT 1 FROM infoboule.pages WHERE id = $1`, [id]);
+  if ((exists.rowCount ?? 0) === 0) throw notFound("Page introuvable.");
+  return c.json({ revisions: await listRevisions(db, "page", id, 50) });
+});
+
+adminContentRoutes.get("/articles/:id/revisions", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const exists = await db.query(`SELECT 1 FROM infoboule.articles WHERE id = $1`, [id]);
+  if ((exists.rowCount ?? 0) === 0) throw notFound("Article introuvable.");
+  return c.json({ revisions: await listRevisions(db, "article", id, 50) });
+});
+
+adminContentRoutes.get("/pages/:id/revisions/:revisionId", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const revisionId = assertUuid(c.req.param("revisionId"));
+  const revision = await getRevision(db, "page", id, revisionId);
+  if (!revision) throw new ApiError(404, "revision_not_found", "Version introuvable.");
+  return c.json({ revision });
+});
+
+adminContentRoutes.get("/articles/:id/revisions/:revisionId", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const revisionId = assertUuid(c.req.param("revisionId"));
+  const revision = await getRevision(db, "article", id, revisionId);
+  if (!revision) throw new ApiError(404, "revision_not_found", "Version introuvable.");
+  return c.json({ revision });
+});
+
+adminContentRoutes.post("/pages/:id/revisions/:revisionId/restore", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const revisionId = assertUuid(c.req.param("revisionId"));
+  const revision = await getRevision(db, "page", id, revisionId);
+  if (!revision) throw new ApiError(404, "revision_not_found", "Version introuvable.");
+  if (!revision.chapterId) {
+    throw new ApiError(409, "revision_unavailable", "Cette version ne référence plus de chapitre valide.");
+  }
+  const chapter = await db.query(`SELECT 1 FROM infoboule.chapters WHERE id = $1`, [revision.chapterId]);
+  if ((chapter.rowCount ?? 0) === 0) {
+    throw new ApiError(409, "revision_unavailable", "Le chapitre de cette version n'existe plus.");
+  }
+  const rendered = renderMarkdown(revision.contentMd);
+  const actorId = c.get("user")?.id ?? null;
+  await withTransaction(db, async () => {
+    try {
+      await db.query(
+        `UPDATE infoboule.pages
+            SET chapter_id = $2, title = $3, slug = $4, content_md = $5, content_html = $6,
+                toc = $7::jsonb, access_level = $8, status = $9,
+                published_at = CASE WHEN $9 = 'published' THEN COALESCE(published_at, now()) ELSE NULL END,
+                scheduled_at = NULL, sort_order = $10, updated_by = $11
+          WHERE id = $1`,
+        [
+          id,
+          revision.chapterId,
+          revision.title,
+          revision.slug,
+          revision.contentMd,
+          rendered.html,
+          JSON.stringify(rendered.toc),
+          revision.accessLevel,
+          revision.status,
+          revision.sortOrder,
+          actorId,
+        ],
+      );
+    } catch (error) {
+      handleUnique(error, {
+        pages_chapter_slug_key: ["slug_taken", "Ce slug est déjà utilisé dans ce chapitre."],
+      });
+    }
+    await syncMediaLinks(db, { pageId: id }, rendered.html);
+    await snapshotPageRevision(db, id, actorId, "new");
+    await logAudit(c, "content", "content.page_restored", "page", id, { revisionId });
+  });
+  return c.json({ page: await loadAdminPage(db, id) });
+});
+
+adminContentRoutes.post("/articles/:id/revisions/:revisionId/restore", async (c) => {
+  const db = c.get("db");
+  const id = assertUuid(c.req.param("id"));
+  const revisionId = assertUuid(c.req.param("revisionId"));
+  const revision = await getRevision(db, "article", id, revisionId);
+  if (!revision) throw new ApiError(404, "revision_not_found", "Version introuvable.");
+  const rendered = renderMarkdown(revision.contentMd);
+  const actorId = c.get("user")?.id ?? null;
+  await withTransaction(db, async () => {
+    try {
+      await db.query(
+        `UPDATE infoboule.articles
+            SET title = $2, slug = $3, excerpt = $4, content_md = $5, content_html = $6,
+                toc = $7::jsonb, access_level = $8, status = $9,
+                published_at = CASE WHEN $9 = 'published' THEN COALESCE(published_at, now()) ELSE NULL END,
+                scheduled_at = NULL, updated_by = $10
+          WHERE id = $1`,
+        [
+          id,
+          revision.title,
+          revision.slug,
+          revision.excerpt,
+          revision.contentMd,
+          rendered.html,
+          JSON.stringify(rendered.toc),
+          revision.accessLevel,
+          revision.status,
+          actorId,
+        ],
+      );
+    } catch (error) {
+      handleUnique(error, {
+        articles_slug_key: ["slug_taken", "Ce slug est déjà utilisé pour un article."],
+      });
+    }
+    await replaceArticleTerms(db, "article_categories", "category_id", "categories", id, revision.categoryIds);
+    await replaceArticleTerms(db, "article_tags", "tag_id", "tags", id, revision.tagIds);
+    await syncMediaLinks(db, { articleId: id }, rendered.html);
+    await snapshotArticleRevision(db, id, actorId, "new");
+    await logAudit(c, "content", "content.article_restored", "article", id, { revisionId });
+  });
+  return c.json({ article: await loadAdminArticle(db, id) });
 });
 
 // --- Réglages du site -----------------------------------------------------

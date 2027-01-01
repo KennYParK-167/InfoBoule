@@ -10,6 +10,7 @@ export function DocSidebar({
   currentPageId?: string;
 }) {
   const { documentation, chapters } = tree;
+  const completedPageIds = new Set(tree.myProgress?.completedPageIds ?? []);
   return (
     <nav className="doc-sidebar" aria-label={`Sommaire de la documentation ${documentation.title}`}>
       <p className="doc-sidebar-tech">
@@ -33,9 +34,14 @@ export function DocSidebar({
                   <li key={page.id}>
                     <Link
                       to={href}
-                      className={`doc-page-link${active ? " active" : ""}`}
+                      className={`doc-page-link${active ? " active" : ""}${completedPageIds.has(page.id) ? " completed" : ""}`}
                       aria-current={active ? "page" : undefined}
                     >
+                      {completedPageIds.has(page.id) && (
+                        <span className="doc-complete-mark" title="Page terminée" aria-label="Page terminée">
+                          ✓
+                        </span>
+                      )}
                       <span>{page.title}</span>
                       {page.status !== "published" && <span className="badge badge-muted">Brouillon</span>}
                       {page.accessLevel !== "public" && (

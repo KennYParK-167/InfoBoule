@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider } from "./auth";
+import { PreferencesProvider } from "./lib/preferences";
 import { ToastProvider } from "./lib/toast";
 import { AppShell } from "./components/AppShell";
 import { HomePage } from "./pages/HomePage";
@@ -10,6 +11,9 @@ import { TechnologyPage } from "./pages/TechnologyPage";
 import { DocsLayout } from "./pages/DocsLayout";
 import { DocOverviewPage } from "./pages/DocOverviewPage";
 import { PageReader } from "./pages/PageReader";
+import { FavoritesPage } from "./pages/FavoritesPage";
+import { HistoryPage } from "./pages/HistoryPage";
+import { NotificationsPage } from "./pages/NotificationsPage";
 import { ArticlesPage } from "./pages/ArticlesPage";
 import { ArticleReader } from "./pages/ArticleReader";
 import { SearchPage } from "./pages/SearchPage";
@@ -35,6 +39,7 @@ import { AdminComments } from "./admin/AdminComments";
 import { AdminPremium } from "./admin/AdminPremium";
 import { AdminAudit } from "./admin/AdminAudit";
 import { AdminSettings } from "./admin/AdminSettings";
+import { AdminIde } from "./admin/ide/AdminIde";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -60,6 +65,7 @@ export function App() {
       <BrowserRouter>
         <ToastProvider>
           <AuthProvider>
+            <PreferencesProvider>
             <ScrollToTop />
             <Routes>
               <Route element={<AppShell />}>
@@ -77,6 +83,9 @@ export function App() {
                 <Route path="/inscription" element={<RegisterPage />} />
                 <Route path="/recuperation" element={<RecoveryPage />} />
                 <Route path="/compte" element={<AccountPage />} />
+                <Route path="/favoris" element={<FavoritesPage />} />
+                <Route path="/historique" element={<HistoryPage />} />
+                <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/premium" element={<PremiumPage />} />
                 <Route path="/@:username" element={<ProfilePage />} />
 
@@ -95,11 +104,13 @@ export function App() {
                   <Route path="premium" element={<AdminPremium />} />
                   <Route path="audit" element={<AdminAudit />} />
                   <Route path="parametres" element={<AdminSettings />} />
+                  <Route path="ide" element={<AdminIde />} />
                 </Route>
 
                 <Route path="*" element={<NotFoundPage />} />
               </Route>
             </Routes>
+            </PreferencesProvider>
           </AuthProvider>
         </ToastProvider>
       </BrowserRouter>

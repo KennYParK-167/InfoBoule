@@ -1,20 +1,31 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import {
+  ACCENT_PRESETS,
   BIO_MAX_LENGTH,
+  DELETE_ACCOUNT_CONFIRMATION,
   DISPLAY_NAME_MAX_LENGTH,
   DISPLAY_NAME_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
+  READING_CODE_SIZES,
+  READING_FONT_SIZES,
+  READING_LABELS,
+  READING_LINE_HEIGHTS,
+  READING_MEASURES,
+  READING_SPACINGS,
   SEX_LABELS,
   SEX_VALUES,
   STATUS_TEXT_MAX_LENGTH,
   type SexValue,
 } from "@shared/constants";
-import type { SessionUser } from "@shared/types";
+import { ACCENT_HEX_PATTERN, deriveAccent } from "@shared/accent";
+import type { ReadingSettings, SessionUser } from "@shared/types";
 import { useAuth } from "../auth";
 import { apiDelete, apiPatch, apiPost, apiUpload, errorMessage } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { usePreferences } from "../lib/preferences";
 import { useToast } from "../lib/toast";
 import { Avatar, Loading, RecoveryCodesBox, SectionCard, StatusBadge } from "../components/ui";
 
@@ -22,6 +33,7 @@ export function AccountPage() {
   const { user, loading, setUser, logout } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   if (loading) return <Loading />;
   if (!user) return <Navigate to="/connexion" state={{ from: "/compte" }} replace />;
@@ -57,6 +69,7 @@ export function AccountPage() {
 
       <ProfileSection user={user} onUpdated={setUser} notify={notify} />
       <AvatarSection user={user} onUpdated={setUser} notify={notify} />
+      <ReadingAppearanceSection notify={notify} />
       <SubscriptionSection user={user} />
       <PasswordSection onDone={() => {
         setUser(null);
@@ -64,6 +77,14 @@ export function AccountPage() {
       }} notify={notify} />
       <TwoFactorSection user={user} onUpdated={setUser} notify={notify} />
       <SessionSection onLogout={() => void logout().then(() => navigate("/"))} />
+      <DeleteAccountSection
+        user={user}
+        onDeleted={() => {
+          setUser(null);
+          queryClient.clear();
+          void navigate("/", { replace: true });
+        }}
+      />
     </div>
   );
 }
@@ -705,7 +726,319 @@ function SessionSection({ onLogout }: { onLogout: () => void }) {
         <button type="button" className="button button-danger button-sm" onClick={onLogout}>
           Se déconnecter
         </button>
+        <a href="#delete-account-title" className="button button-danger button-sm">
+          Supprimer mon compte
+        </a>
       </div>
+    </SectionCard>
+  );
+}
+
+function ReadingAppearanceSection({ notify }: { notify: Notify }) {
+  const { preferences, savePreferences } = usePreferences();
+  const [draftColor, setDraftColor] = useState(preferences.accentColor ?? "#1d4ed8");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (preferences.accentColor) setDraftColor(preferences.accentColor);
+  }, [preferences.accentColor]);
+
+  const updateReading = async (patch: Partial<ReadingSettings>) => {
+    try {
+      await savePreferences({ reading: { ...preferences.reading, ...patch } });
+    } catch (err) {
+      notify(errorMessage(err), "error");
+    }
+  };
+
+  const applyAccent = async (color: string | null) => {
+    setError(null);
+    if (color !== null) {
+      if (!ACCENT_HEX_PATTERN.test(color)) {
+        setError("Format de couleur invalide : utilisez #RRGGBB.");
+        return;
+      }
+      if (!deriveAccent(color)) {
+        setError("Cette couleur ne garantit pas un contraste suffisant (WCAG AA) dans les deux thèmes.");
+        return;
+      }
+    }
+    try {
+      await savePreferences({ accentColor: color === null ? null : color.toLowerCase() });
+      notify(color === null ? "Couleur d'accent réinitialisée." : "Couleur d'accent enregistrée.", "success");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const derivedPreview = ACCENT_HEX_PATTERN.test(draftColor) ? deriveAccent(draftColor) : null;
+
+  const selectField = (
+    label: string,
+    value: string,
+    options: readonly string[],
+    labels: Record<string, string>,
+    onChange: (value: string) => void,
+  ) => (
+    <label className="field">
+      <span>{label}</span>
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
+        {options.map((option) => (
+          <option key={option} value={option}>
+            {labels[option] ?? option}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  return (
+    <>
+      <SectionCard title="Réglages de lecture" id="reading-title">
+        <p className="muted small">
+          Ces préférences sont appliquées à toutes les pages de documentation et à tous les articles
+          lorsque vous êtes connecté.
+        </p>
+        <div className="form-grid">
+          {selectField(
+            "Taille du texte",
+            preferences.reading.fontSize,
+            READING_FONT_SIZES,
+            READING_LABELS.fontSize,
+            (value) => void updateReading({ fontSize: value as ReadingSettings["fontSize"] }),
+          )}
+          {selectField(
+            "Interlignage",
+            preferences.reading.lineHeight,
+            READING_LINE_HEIGHTS,
+            READING_LABELS.lineHeight,
+            (value) => void updateReading({ lineHeight: value as ReadingSettings["lineHeight"] }),
+          )}
+          {selectField(
+            "Espacement des paragraphes",
+            preferences.reading.spacing,
+            READING_SPACINGS,
+            READING_LABELS.spacing,
+            (value) => void updateReading({ spacing: value as ReadingSettings["spacing"] }),
+          )}
+          {selectField(
+            "Largeur de lecture",
+            preferences.reading.measure,
+            READING_MEASURES,
+            READING_LABELS.measure,
+            (value) => void updateReading({ measure: value as ReadingSettings["measure"] }),
+          )}
+          {selectField(
+            "Taille des blocs de code",
+            preferences.reading.codeSize,
+            READING_CODE_SIZES,
+            READING_LABELS.codeSize,
+            (value) => void updateReading({ codeSize: value as ReadingSettings["codeSize"] }),
+          )}
+          <label className="field checkbox-label">
+            <input
+              type="checkbox"
+              checked={preferences.reading.codeWrap}
+              onChange={(event) => void updateReading({ codeWrap: event.target.checked })}
+            />
+            Retour à la ligne des blocs de code
+          </label>
+        </div>
+      </SectionCard>
+
+      <SectionCard title="Couleur d'accent" id="accent-title">
+        <p className="muted small">
+          Personnalisez la couleur d'accent de l'interface. Les contrastes sont ajustés pour rester
+          lisibles (WCAG AA, ratio ≥ 4,5:1) en thème clair comme en thème sombre, sans modifier
+          l'identité visuelle du site.
+        </p>
+        <div className="accent-presets" role="group" aria-label="Couleurs prédéfinies">
+          {ACCENT_PRESETS.map((preset) => {
+            const active = (preferences.accentColor ?? "").toLowerCase() === preset.value.toLowerCase();
+            return (
+              <button
+                key={preset.value}
+                type="button"
+                className={`accent-preset${active ? " active" : ""}`}
+                onClick={() => {
+                  setDraftColor(preset.value);
+                  void applyAccent(preset.value);
+                }}
+              >
+                <span className="accent-swatch" style={{ background: preset.value }} aria-hidden="true" />
+                {preset.name}
+              </button>
+            );
+          })}
+        </div>
+        <div className="form-grid">
+          <label className="field">
+            <span>Couleur personnalisée</span>
+            <div className="accent-custom-row">
+              <input
+                type="color"
+                value={ACCENT_HEX_PATTERN.test(draftColor) ? draftColor : "#1d4ed8"}
+                onChange={(event) => setDraftColor(event.target.value)}
+                aria-label="Sélecteur de couleur"
+              />
+              <input
+                type="text"
+                value={draftColor}
+                onChange={(event) => setDraftColor(event.target.value.trim())}
+                maxLength={7}
+                pattern="^#[0-9a-fA-F]{6}$"
+                aria-label="Code hexadécimal de la couleur"
+              />
+              <button
+                type="button"
+                className="button button-primary button-sm"
+                onClick={() => void applyAccent(draftColor)}
+              >
+                Appliquer
+              </button>
+              <button
+                type="button"
+                className="button button-ghost button-sm"
+                onClick={() => {
+                  setDraftColor("#1d4ed8");
+                  void applyAccent(null);
+                }}
+                disabled={!preferences.accentColor}
+              >
+                Réinitialiser
+              </button>
+            </div>
+          </label>
+        </div>
+        {derivedPreview && (
+          <div className="accent-preview">
+            <span className="small muted">Aperçu :</span>
+            <span
+              className="accent-preview-chip"
+              style={{
+                background: derivedPreview.light.accent,
+                color: derivedPreview.light.fg,
+              }}
+            >
+              Bouton (thème clair)
+            </span>
+            <span
+              className="accent-preview-chip"
+              style={{
+                background: derivedPreview.dark.accent,
+                color: derivedPreview.dark.fg,
+              }}
+            >
+              Bouton (thème sombre)
+            </span>
+          </div>
+        )}
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+      </SectionCard>
+    </>
+  );
+}
+
+function DeleteAccountSection({
+  user,
+  onDeleted,
+}: {
+  user: SessionUser;
+  onDeleted: () => void;
+}) {
+  const { notify } = useToast();
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    if (confirmation !== DELETE_ACCOUNT_CONFIRMATION) {
+      setError(`Saisissez exactement « ${DELETE_ACCOUNT_CONFIRMATION} » pour confirmer.`);
+      return;
+    }
+    setPending(true);
+    try {
+      await apiPost("/auth/delete-account", {
+        password,
+        confirmation,
+        ...(user.totpEnabled ? { code: code.trim() } : {}),
+      });
+      notify("Votre compte a été supprimé.", "success");
+      onDeleted();
+    } catch (err) {
+      setError(errorMessage(err));
+      setPending(false);
+    }
+  };
+
+  return (
+    <SectionCard title="Supprimer mon compte" id="delete-account-title">
+      <div className="alert alert-danger" role="note">
+        <strong>Action définitive et irréversible.</strong> La suppression efface votre profil, votre
+        avatar, vos favoris, votre progression, votre historique, vos notifications et vos
+        préférences. Vos commentaires sont conservés mais anonymisés (seuls les autres membres
+        voient leurs propres réponses).
+      </div>
+      <form className="form" onSubmit={submit}>
+        <label className="field">
+          <span>Mot de passe actuel</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete="current-password"
+            required
+          />
+        </label>
+        {user.totpEnabled && (
+          <label className="field">
+            <span>Code 2FA (TOTP) ou code de récupération</span>
+            <input
+              type="text"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              autoComplete="one-time-code"
+              placeholder="123456 ou XXXXX-XXXXX"
+              required
+            />
+          </label>
+        )}
+        <label className="field">
+          <span>
+            Saisissez <code>{DELETE_ACCOUNT_CONFIRMATION}</code> pour confirmer
+          </span>
+          <input
+            type="text"
+            value={confirmation}
+            onChange={(event) => setConfirmation(event.target.value)}
+            autoComplete="off"
+            placeholder={DELETE_ACCOUNT_CONFIRMATION}
+            required
+          />
+        </label>
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="form-actions">
+          <button
+            type="submit"
+            className="button button-danger"
+            disabled={pending || confirmation !== DELETE_ACCOUNT_CONFIRMATION || !password}
+          >
+            {pending ? "Suppression…" : "Supprimer définitivement mon compte"}
+          </button>
+        </div>
+      </form>
     </SectionCard>
   );
 }

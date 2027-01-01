@@ -26,8 +26,9 @@
   },
   "workers_dev": true,
   "triggers": {
-    // Entretien quotidien : purge audit (180 j), expiration des codes et sessions.
-    "crons": ["15 3 * * *"]
+    // Publication des contenus programmés (toutes les 5 min) et entretien quotidien
+    // (purge audit 180 j, expiration des codes/sessions).
+    "crons": ["*/5 * * * *", "15 3 * * *"]
   },
   "hyperdrive": [
     {

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ACCESS_LABELS } from "@shared/constants";
 import type { PageDetail } from "@shared/types";
 import { apiGet, ApiError } from "../lib/api";
@@ -10,13 +10,16 @@ import { AccessDenied } from "../components/AccessDenied";
 import { ReadingProgress } from "../components/ReadingProgress";
 import { TableOfContents } from "../components/TableOfContents";
 import { Comments } from "../components/Comments";
+import { CompleteToggle, FavoriteButton, ReadingTools } from "../components/ReaderActions";
 
 export function PageReader() {
   const { techSlug = "", docSlug = "", chapterSlug = "", pageSlug = "" } = useParams();
   const articleRef = useRef<HTMLElement>(null);
+  const queryClient = useQueryClient();
+  const queryKey = ["page", techSlug, docSlug, chapterSlug, pageSlug];
 
   const query = useQuery({
-    queryKey: ["page", techSlug, docSlug, chapterSlug, pageSlug],
+    queryKey,
     queryFn: () =>
       apiGet<PageDetail>(
         `/docs/${encodeURIComponent(techSlug)}/${encodeURIComponent(docSlug)}/${encodeURIComponent(chapterSlug)}/${encodeURIComponent(pageSlug)}`,
@@ -59,6 +62,29 @@ export function PageReader() {
               <span>Mis à jour le {formatDate(page.updatedAt)}</span>
               {page.publishedAt && <span>Publié le {formatDate(page.publishedAt)}</span>}
             </p>
+            <div className="reader-actions">
+              <FavoriteButton
+                resourceType="page"
+                resourceId={page.id}
+                favoriteId={page.favoriteId}
+                onChange={(favoriteId) =>
+                  queryClient.setQueryData<PageDetail>(queryKey, (old) =>
+                    old ? { ...old, favoriteId } : old,
+                  )
+                }
+              />
+              <CompleteToggle
+                resourceType="page"
+                resourceId={page.id}
+                completed={page.completed}
+                onChange={(completed) =>
+                  queryClient.setQueryData<PageDetail>(queryKey, (old) =>
+                    old ? { ...old, completed } : old,
+                  )
+                }
+              />
+              <ReadingTools />
+            </div>
           </header>
 
           <div className="markdown" dangerouslySetInnerHTML={{ __html: page.contentHtml }} />

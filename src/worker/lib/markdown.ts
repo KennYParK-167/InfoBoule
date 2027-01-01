@@ -41,6 +41,67 @@ function inlineText(token: { children?: Array<{ type: string; content: string }>
     .trim();
 }
 
+// Blocs spéciaux (callouts) : :::info Titre … :::
+const CALLOUT_TYPES = ["info", "tip", "warning", "danger", "note"] as const;
+const CALLOUT_OPEN = new RegExp(`^:::(${CALLOUT_TYPES.join("|")})(?:[ \\t]+(.+))?$`);
+
+md.block.ruler.before("fence", "callout", (state: any, startLine: number, endLine: number, silent: boolean) => {
+  if (state.sCount[startLine]! - state.blkIndent >= 4) return false;
+  const start = state.bMarks[startLine]! + state.tShift[startLine]!;
+  const end = state.eMarks[startLine]!;
+  const match = CALLOUT_OPEN.exec(state.src.slice(start, end).trim());
+  if (!match) return false;
+  let nextLine = startLine + 1;
+  let closed = false;
+  while (nextLine < endLine) {
+    const lineStart = state.bMarks[nextLine]! + state.tShift[nextLine]!;
+    const lineEnd = state.eMarks[nextLine]!;
+    if (state.sCount[nextLine]! < state.blkIndent) break;
+    const content = state.src.slice(lineStart, lineEnd).trim();
+    if (content === ":::") {
+      closed = true;
+      break;
+    }
+    if (CALLOUT_OPEN.test(content)) break;
+    nextLine += 1;
+  }
+  if (!closed) return false;
+  if (silent) return true;
+  const oldParent = state.parentType;
+  const oldLineMax = state.lineMax;
+  state.parentType = "container";
+  state.lineMax = nextLine;
+  const type = match[1]!;
+  const open = state.push("callout_open", "aside", 1);
+  open.block = true;
+  open.info = type;
+  open.attrSet("class", `callout callout-${type}`);
+  open.meta = { title: (match[2] ?? "").trim() };
+  state.md.block.tokenize(state, startLine + 1, nextLine);
+  const close = state.push("callout_close", "aside", -1);
+  close.block = true;
+  state.parentType = oldParent;
+  state.lineMax = oldLineMax;
+  state.line = nextLine + 1;
+  return true;
+});
+
+const CALLOUT_LABELS: Record<string, string> = {
+  info: "Information",
+  tip: "Astuce",
+  warning: "Attention",
+  danger: "Danger",
+  note: "Note",
+};
+
+md.renderer.rules.callout_open = (tokens: any[], idx: number) => {
+  const token = tokens[idx]!;
+  const info = String(token.info ?? "info");
+  const title = String(token.meta?.title ?? "").trim() || CALLOUT_LABELS[info] || "Note";
+  return `<aside class="callout callout-${md.utils.escapeHtml(info)}"><p class="callout-title">${md.utils.escapeHtml(title)}</p>`;
+};
+md.renderer.rules.callout_close = () => `</aside>`;
+
 // Identifiants d'ancre + collecte du sommaire (h2 et h3).
 const defaultHeadingOpen =
   md.renderer.rules.heading_open ??

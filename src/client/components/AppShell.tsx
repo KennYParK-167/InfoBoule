@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../auth";
 import { useTheme } from "../lib/theme";
+import { apiGet } from "../lib/api";
 import { Avatar } from "./ui";
 import {
   BellIcon,
@@ -10,6 +12,7 @@ import {
   CloseIcon,
   CodeIcon,
   FileTextIcon,
+  ClockIcon,
   HomeIcon,
   LayersIcon,
   MenuIcon,
@@ -17,6 +20,7 @@ import {
   SearchIcon,
   ShieldIcon,
   SparkleIcon,
+  StarIcon,
   SunIcon,
   UserIcon,
 } from "./icons";
@@ -49,6 +53,16 @@ export function AppShell() {
   const { theme, toggle } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
+
+  const unreadQuery = useQuery({
+    queryKey: ["me", "notifications", "unread-count", user?.id ?? "anon"],
+    queryFn: () => apiGet<{ unreadCount: number }>("/me/notifications/unread-count"),
+    enabled: Boolean(user),
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+    retry: false,
+  });
+  const unreadCount = user ? unreadQuery.data?.unreadCount ?? 0 : 0;
 
   const [width, setWidth] = useState(readWidth);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -203,6 +217,15 @@ export function AppShell() {
                 <NavLink to="/compte" className={navClass}>
                   <UserIcon /> Mon compte
                 </NavLink>
+                <NavLink to="/favoris" className={navClass}>
+                  <StarIcon /> Favoris
+                </NavLink>
+                <NavLink to="/historique" className={navClass}>
+                  <ClockIcon /> Historique
+                </NavLink>
+                <NavLink to="/notifications" className={navClass}>
+                  <BellIcon /> Notifications
+                </NavLink>
                 <NavLink to="/premium" className={navClass}>
                   <SparkleIcon /> Premium
                 </NavLink>
@@ -230,6 +253,9 @@ export function AppShell() {
               <p className="nav-group-title">Administration</p>
               <NavLink to="/admin" end className={navClass}>
                 <ShieldIcon /> Tableau de bord
+              </NavLink>
+              <NavLink to="/admin/ide" className={navClass}>
+                <CodeIcon /> IDE rédactionnel
               </NavLink>
               <NavLink to="/admin/utilisateurs" className={navClass}>
                 <UserIcon /> Utilisateurs
@@ -307,15 +333,25 @@ export function AppShell() {
           </form>
 
           <div className="topbar-actions">
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Notifications"
-              title="Notifications — bientôt disponible"
-              disabled
-            >
-              <BellIcon />
-            </button>
+            {user && (
+              <Link
+                to="/notifications"
+                className="icon-button notification-bell"
+                aria-label={
+                  unreadCount > 0
+                    ? `Notifications — ${unreadCount} non lue${unreadCount > 1 ? "s" : ""}`
+                    : "Notifications"
+                }
+                title="Notifications"
+              >
+                <BellIcon />
+                {unreadCount > 0 && (
+                  <span className="notification-badge" aria-hidden="true">
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+              </Link>
+            )}
             <button
               type="button"
               className="icon-button"
