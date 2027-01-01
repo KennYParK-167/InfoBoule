@@ -18,15 +18,16 @@
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      // Remplacé par l'identifiant réel créé avec `wrangler hyperdrive create` avant déploiement.
+      // Configuration Hyperdrive `infoboule-db` (pooler Supabase en mode session).
       // En développement local, `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`
       // (dans .dev.vars) est utilisé à la place.
-      "id": "00000000000000000000000000000000"
+      "id": "c5a9f974b6724867b37a0bc27b8e1486"
     }
   ],
   "vars": {
     "APP_ENV": "production",
     "APP_URL": "https://infoboule.app-on.workers.dev",
-    "TOTP_ISSUER": "Infoboule"
+    "TOTP_ISSUER": "Infoboule",
+    "SUPABASE_URL": "https://tptnfglbdavciwmmpxnu.supabase.co"
   }
 }

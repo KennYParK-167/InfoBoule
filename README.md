@@ -110,8 +110,11 @@ npm run deploy
       RLS sur toutes les tables, aucun privilège pour `anon`/`authenticated`).
       Vérifié avec les advisors de sécurité Supabase : aucun avertissement.
 - [x] Tests : 7 tests Vitest dans workerd (Argon2id, JPEG, santé API réelle) au vert.
-- [ ] Déploiement Cloudflare : en attente de l'autorisation OAuth `wrangler login`
-      (puis création du Hyperdrive réel, des secrets et `npm run deploy`).
+- [x] Déploiement Cloudflare effectué sur `https://infoboule.app-on.workers.dev`
+      (Worker `infoboule`, Hyperdrive `infoboule-db` → pooler Supabase session).
+      `/api/health` en production : `{"ok":true,"db":true,"env":"production"}`.
+- [x] Secrets posés : `TOTP_ENCRYPTION_KEY`, `IP_HASH_KEY`, `CODE_HMAC_KEY`.
+      `SUPABASE_SECRET_KEY` sera ajouté avant le module médias/avatars.
 - [ ] Plan Workers Paid à confirmer (l'Argon2id dépasse le CPU de 10 ms du plan Free).
 
 ### Modules suivants
