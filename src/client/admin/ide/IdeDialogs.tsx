@@ -120,6 +120,14 @@ export function IdeCreateDialog({
     }
   }, [open, kind, tree, defaultParentId]);
 
+  const parentOptions = useMemo(() => {
+    if (!tree) return [];
+    if (kind === "documentation") return technologyOptions(tree);
+    if (kind === "chapter") return documentationOptions(tree);
+    if (kind === "page") return chapterOptions(tree);
+    return [];
+  }, [kind, tree]);
+
   if (!kind) return null;
   const label = KIND_LABELS[kind];
 
@@ -170,14 +178,6 @@ export function IdeCreateDialog({
       setPending(false);
     }
   };
-
-  const parentOptions = useMemo(() => {
-    if (!tree) return [];
-    if (kind === "documentation") return technologyOptions(tree);
-    if (kind === "chapter") return documentationOptions(tree);
-    if (kind === "page") return chapterOptions(tree);
-    return [];
-  }, [kind, tree]);
 
   return (
     <Modal open={open} title={`Nouvelle ${label}`} onClose={onClose}>
