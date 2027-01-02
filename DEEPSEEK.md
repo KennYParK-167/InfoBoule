@@ -23,8 +23,27 @@ articles indépendants, niveaux d'accès Public / Membre / Premium, commentaires
     `:::tip` / `:::warning` / `:::danger` / `:::note`, autosave + backups locaux,
     historique des versions, médiathèque intégrée avec détection SHA-256 des
     doublons, publication programmée par cron).
+  - **Évolutions livrées récentes** : suppression groupée des notifications
+    (`DELETE /api/me/notifications`), retrait de la page publique de profil (API
+    `/api/users/:username` et `profileVisibility` conservés pour compatibilité V1),
+    lien `/recherche` retiré du menu latéral (page et barres de recherche
+    conservées), taxonomies fusionnées dans `/admin/articles` (route et lien
+    Taxonomies supprimés), suppression du champ `activatedCodes` et du bloc
+    correspondant dans le détail utilisateur admin, correctif du flash thème/auth
+    au rechargement (cache `ib-auth-user` / `ib-preferences`, thème inline dans
+    `src/client/index.html`, `useLayoutEffect`, squelettes), et fiabilisation des
+    opérations médias/IDE (attente de la revalidation avant toast/fermeture,
+    injection immédiate des médias importés dans le cache, états « en cours » sur
+    les boutons, barre de progression globale pour toute requête API).
 
 Le détail d'avancement et les checklists sont dans `README.md`.
+
+### Dernier déploiement connu
+
+- Commit : `76ad0c9 Admin integration ameliorer`
+- Version Worker : `ad995cee-8075-4682-a5ea-c299d725da0e`
+- Bundle client : `index-Xo1EaHKw.js` / `index-BdsKGvXm.css`
+- URL : https://infoboule.app-on.workers.dev
 
 ## Stack technique
 
@@ -67,6 +86,15 @@ npm test             # vitest run (charge .dev.vars ; base réelle, lent : ~12 m
 npm run deploy       # build + wrangler deploy
 ```
 
+Notes tests :
+- `npx vitest run` directement échoue sans les variables de `.dev.vars` ; utiliser
+  `npm test` ou `sh -c 'set -a; . ./.dev.vars; set +a; npx vitest run …'`.
+- Tests unitaires + health : ~12 s (`tests/unit tests/integration/health.test.ts`).
+- `tests/integration/v2.test.ts` est séquentiel et long (~12 min) : le lancer en
+  entier (un `-t` isolé échoue car les tests précédents créent les données
+  partagées). Lancer la suite complète en arrière-plan avec un timeout généreux
+  (~15 min) et nettoyer les données orphelines si interrompu.
+
 ## Base de données et migrations
 
 - Migrations dans `supabase/migrations/`, **déjà appliquées** (0001 à 0012) sur le
@@ -100,11 +128,20 @@ npm run deploy       # build + wrangler deploy
   l'admin unique `ANTHONY-S_6870` (`a39c937d-3732-482a-b2d6-6ae31e321d9c`) ne doit
   jamais être suspendu/supprimé ; le cas `last_admin` n'est pas testé pour cette
   raison.
+- **Interface / asynchronisme** : toute mutation doit attendre l'invalidation et
+  le refetch des requêtes concernées avant de fermer une modale ou d'afficher un
+  toast de succès ; les boutons concernés affichent un libellé « en cours » et
+  sont désactivés pendant l'opération. Après un import média, injecter le média
+  dans les caches compatibles avec les filtres actifs (`src/client/lib/mediaCache.ts`).
+  Toute requête API passe par `src/client/lib/api.ts` et alimente la barre de
+  progression globale (`apiActivity.ts` / `.api-progress`).
 - **Git / déploiement** : l'utilisateur commit/pousse lui-même, sauf demande
   explicite contraire. Ne pas faire de `git add` / `commit` / `push` ni de
   déploiement sans demande explicite. Quand un déploiement est demandé, vérifier
-  d'abord tests/build puis faire un smoke test des endpoints publics (`/`,
-  `/api/health`, `/robots.txt`, `/sitemap.xml`).
+  d'abord typecheck/build/tests, déployer, puis faire un smoke test des endpoints
+  publics (`/`, `/api/health`, `/robots.txt`, `/sitemap.xml`) **et** un contrôle
+  réel en navigateur (pages admin/IDE concernées, absence d'erreur console,
+  fermeture des onglets de test, aucune donnée de production modifiée).
 - **Réponses** : claires, concises, en français, avec chemins de fichiers précis
   et résumé des vérifications effectuées.
 - **Données de démo / prod** : ne pas modifier les contenus ou comptes réels sans
