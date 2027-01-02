@@ -54,11 +54,6 @@ export function AdminUserDetail() {
     setError(null);
   }, [id]);
 
-  if (query.isLoading) return <Loading />;
-  if (query.isError) return <ErrorBox error={query.error} onRetry={() => void query.refetch()} />;
-  const data = query.data!;
-  const user = data.user;
-
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-user", id] });
   const onDone = (message: string) => {
     notify(message, "success");
@@ -83,6 +78,11 @@ export function AdminUserDetail() {
     onSuccess: () => onDone("Double authentification réinitialisée."),
     onError,
   });
+
+  if (query.isLoading) return <Loading />;
+  if (query.isError) return <ErrorBox error={query.error} onRetry={() => void query.refetch()} />;
+  const data = query.data!;
+  const user = data.user;
 
   return (
     <>
