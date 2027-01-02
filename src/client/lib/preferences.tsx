@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   type ReactNode,
 } from "react";
@@ -44,6 +45,13 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   accentColor: null,
 };
 
+const PREFERENCES_CACHE_KEY = "ib-preferences";
+
+interface CachedPreferences {
+  userId: string;
+  preferences: UserPreferences;
+}
+
 function normalizeReading(value: Partial<ReadingSettings> | undefined): ReadingSettings {
   const source = value ?? {};
   const pick = <T extends string>(input: unknown, allowed: readonly T[], fallback: T): T =>
@@ -71,6 +79,33 @@ function normalizeDashboard(value: Partial<DashboardPreferences> | undefined): D
     if (!widgets.some((item) => item.id === id)) widgets.push({ id, visible: true });
   }
   return { widgets };
+}
+
+function readCachedPreferences(userId: string | undefined): UserPreferences | null {
+  if (!userId || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(PREFERENCES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedPreferences> | null;
+    if (!parsed || parsed.userId !== userId || !parsed.preferences) return null;
+    return {
+      reading: normalizeReading(parsed.preferences.reading),
+      dashboard: normalizeDashboard(parsed.preferences.dashboard),
+      accentColor: parsed.preferences.accentColor ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPreferences(userId: string, preferences: UserPreferences): void {
+  if (typeof window === "undefined") return;
+  try {
+    const payload: CachedPreferences = { userId, preferences };
+    window.localStorage.setItem(PREFERENCES_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Stockage indisponible : le cache d'affichage est simplement ignoré.
+  }
 }
 
 function applyReadingSettings(reading: ReadingSettings, active: boolean): void {
@@ -158,19 +193,25 @@ const PreferencesContext = createContext<PreferencesContextValue | null>(null);
 export function PreferencesProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ["me", "preferences", user?.id ?? "anon"], [user?.id]);
+  const userId = user?.id;
+  const queryKey = useMemo(() => ["me", "preferences", userId ?? "anon"], [userId]);
+  const cachedPreferences = useMemo(() => readCachedPreferences(userId), [userId]);
 
   const query = useQuery({
     queryKey,
     queryFn: async () => {
       const response = await apiGet<{ preferences: UserPreferences }>("/me/preferences");
       const data = response.preferences;
-      return {
+      const normalized = {
         reading: normalizeReading(data.reading),
         dashboard: normalizeDashboard(data.dashboard),
         accentColor: data.accentColor ?? null,
       } satisfies UserPreferences;
+      if (userId) writeCachedPreferences(userId, normalized);
+      return normalized;
     },
+    initialData: cachedPreferences ?? undefined,
+    initialDataUpdatedAt: 0,
     enabled: Boolean(user),
     staleTime: 60_000,
     retry: false,
@@ -179,33 +220,44 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const preferences = user && query.data ? query.data : DEFAULT_PREFERENCES;
 
   useEffect(() => {
+    if (userId && query.data) writeCachedPreferences(userId, query.data);
+  }, [userId, query.data]);
+
+  useLayoutEffect(() => {
     applyReadingSettings(preferences.reading, Boolean(user));
   }, [preferences.reading, user]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyAccent(user ? preferences.accentColor : null);
   }, [preferences.accentColor, user]);
 
   const savePreferences = useCallback(
     async (patch: Partial<Pick<UserPreferences, "reading" | "dashboard" | "accentColor">>) => {
       if (!user) return;
-      const previous = queryClient.getQueryData<UserPreferences>(queryKey) ?? DEFAULT_PREFERENCES;
+      const previous =
+        queryClient.getQueryData<UserPreferences>(queryKey) ??
+        readCachedPreferences(user.id) ??
+        DEFAULT_PREFERENCES;
       const next: UserPreferences = {
         reading: patch.reading ? normalizeReading(patch.reading) : previous.reading,
         dashboard: patch.dashboard ? normalizeDashboard(patch.dashboard) : previous.dashboard,
         accentColor: patch.accentColor !== undefined ? patch.accentColor : previous.accentColor,
       };
       queryClient.setQueryData<UserPreferences>(queryKey, next);
+      writeCachedPreferences(user.id, next);
       try {
         const response = await apiPatch<{ preferences: UserPreferences }>("/me/preferences", patch);
         const server = response.preferences;
-        queryClient.setQueryData<UserPreferences>(queryKey, {
+        const updated = {
           reading: normalizeReading(server.reading),
           dashboard: normalizeDashboard(server.dashboard),
           accentColor: server.accentColor ?? null,
-        });
+        } satisfies UserPreferences;
+        queryClient.setQueryData<UserPreferences>(queryKey, updated);
+        writeCachedPreferences(user.id, updated);
       } catch (error) {
         queryClient.setQueryData<UserPreferences>(queryKey, previous);
+        writeCachedPreferences(user.id, previous);
         throw error;
       }
     },

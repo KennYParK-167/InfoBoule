@@ -10,6 +10,18 @@
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <style>
+      html {
+        background-color: #ffffff;
+      }
+      html[data-theme="light"] {
+        color-scheme: light;
+      }
+      html[data-theme="dark"] {
+        background-color: #0d1117;
+        color-scheme: dark;
+      }
+    </style>
     <script>
       // Applique le thème avant le premier rendu pour éviter un flash de couleur.
       (function () {

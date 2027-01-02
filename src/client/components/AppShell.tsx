@@ -49,7 +49,7 @@ function navClass({ isActive }: { isActive: boolean }): string {
 }
 
 export function AppShell() {
-  const { user, logout } = useAuth();
+  const { user, loading, logout } = useAuth();
   const { theme, toggle } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
@@ -209,7 +209,13 @@ export function AppShell() {
 
           <div className="nav-group">
             <p className="nav-group-title">Mon espace</p>
-            {user ? (
+            {loading ? (
+              <div className="nav-placeholder" aria-hidden="true">
+                <span className="skeleton skeleton-line" />
+                <span className="skeleton skeleton-line" />
+                <span className="skeleton skeleton-line" />
+              </div>
+            ) : user ? (
               <>
                 <NavLink to="/compte" className={navClass}>
                   <UserIcon /> Mon compte
@@ -324,7 +330,7 @@ export function AppShell() {
           </form>
 
           <div className="topbar-actions">
-            {user && (
+            {!loading && user && (
               <Link
                 to="/notifications"
                 className="icon-button notification-bell"
@@ -353,7 +359,9 @@ export function AppShell() {
               {theme === "dark" ? <SunIcon /> : <MoonIcon />}
             </button>
 
-            {user ? (
+            {loading ? (
+              <span className="skeleton profile-skeleton" aria-hidden="true" />
+            ) : user ? (
               <div className="profile-menu" ref={menuRef}>
                 <button
                   type="button"
