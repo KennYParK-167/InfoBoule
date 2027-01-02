@@ -1,0 +1,12 @@
+@use "breakpoints" as bp;
+
+@mixin media-down($name) {
+  @media (max-width: bp.breakpoint($name)) {
+    @content;
+  }
+}
+
+@mixin focus-ring {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

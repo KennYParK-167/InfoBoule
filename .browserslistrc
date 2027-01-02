@@ -1,0 +1,6 @@
+# Navigateurs cibles (marge ~3 ans de retard) : pas de CSS/JS trop récents.
+chrome >= 100
+edge >= 100
+firefox >= 102
+safari >= 15.4
+ios_saf >= 15.4

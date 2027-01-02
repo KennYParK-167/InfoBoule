@@ -15,7 +15,7 @@ export function AdminLayout() {
           <p className="eyebrow">Accès refusé</p>
           <h1>Administration réservée</h1>
           <p className="muted">Votre compte ne dispose pas des droits d'administration.</p>
-          <Link to="/" className="button">
+          <Link to="/app" className="button">
             Retour à l'accueil
           </Link>
         </div>

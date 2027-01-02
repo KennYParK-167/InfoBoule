@@ -73,7 +73,7 @@ export async function resolveMeta(env: Env, db: Client, pathname: string): Promi
   const site = await getSiteIdentity(db);
   const notFound = baseMeta(site, { title: `Page introuvable — ${site.title}` });
 
-  // Accueil
+  // Accueil (site vitrine public)
   if (pathname === "/" || pathname === "") {
     return baseMeta(site, {
       title: `${site.title} — Documentation technique et articles pratiques pour développeurs`,
@@ -92,6 +92,14 @@ export async function resolveMeta(env: Env, db: Client, pathname: string): Promi
           "query-input": "required name=search_term_string",
         },
       },
+    });
+  }
+
+  // Application (tableau de bord et espace de lecture) : non indexée.
+  if (pathname === "/app" || pathname === "/app/") {
+    return baseMeta(site, {
+      title: `Application — ${site.title}`,
+      description: "Espace de lecture et tableau de bord personnel.",
     });
   }
 
@@ -388,6 +396,7 @@ export function buildRobots(env: Env): string {
     "User-agent: *",
     "Allow: /",
     "Disallow: /admin",
+    "Disallow: /app",
     "Disallow: /compte",
     "Disallow: /favoris",
     "Disallow: /historique",

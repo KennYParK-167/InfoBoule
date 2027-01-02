@@ -1,0 +1,19 @@
+@use "sass:map";
+
+// Points de rupture communs. Cible navigateurs ~2022 : uniquement des media queries classiques.
+$breakpoints: (
+  wide: 1180px,
+  desktop: 1080px,
+  hero: 960px,
+  tablet: 900px,
+  nav: 820px,
+  mobile: 640px,
+  small: 520px,
+);
+
+@function breakpoint($name) {
+  @if not map.has-key($breakpoints, $name) {
+    @error "Point de rupture inconnu : #{$name}";
+  }
+  @return map.get($breakpoints, $name);
+}

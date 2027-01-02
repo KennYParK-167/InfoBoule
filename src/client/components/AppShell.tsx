@@ -183,7 +183,7 @@ export function AppShell() {
         aria-label="Navigation principale"
       >
         <div className="sidebar-header">
-          <Link to="/" className="brand" aria-label="Infoboule — accueil">
+          <Link to="/app" className="brand" aria-label="Infoboule — accueil de l'application">
             <span aria-hidden="true" className="brand-mark">
               {"{ }"}
             </span>
@@ -202,7 +202,7 @@ export function AppShell() {
         <nav className="sidebar-nav">
           <div className="nav-group">
             <p className="nav-group-title">Explorer</p>
-            <NavLink to="/" end className={navClass}>
+            <NavLink to="/app" end className={navClass}>
               <HomeIcon /> Accueil
             </NavLink>
             <NavLink to="/technologies" className={navClass}>
@@ -423,7 +423,11 @@ export function AppShell() {
           </div>
         </header>
 
-        <main id="main-content" className="app-content" tabIndex={-1}>
+        <main
+          id="main-content"
+          className={`app-content${location.pathname === "/admin/ide" ? " app-content-ide" : ""}`}
+          tabIndex={-1}
+        >
           <Outlet />
         </main>
       </div>

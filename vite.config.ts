@@ -17,7 +17,8 @@ export default defineConfig({
     outDir: path.resolve(rootDir, "dist/client"),
     emptyOutDir: true,
     sourcemap: false,
-    target: "es2022",
+    // Marge de compatibilité pour les navigateurs en retard (~2022).
+    target: "es2020",
   },
   server: {
     port: 5173,

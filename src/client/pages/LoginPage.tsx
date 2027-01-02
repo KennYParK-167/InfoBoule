@@ -16,7 +16,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
-  const from = (location.state as LocationState | null)?.from ?? "/";
+  const from = (location.state as LocationState | null)?.from ?? "/app";
 
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");

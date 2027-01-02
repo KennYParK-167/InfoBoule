@@ -81,7 +81,7 @@ export function ensureContrast(color: string, background: string, minimum = 4.5)
   return toHex(target);
 }
 
-export const THEME_BACKGROUNDS = { light: "#ffffff", dark: "#0d1117" } as const;
+export const THEME_BACKGROUNDS = { light: "#f4eee2", dark: "#15120e" } as const;
 
 export function deriveAccentTheme(base: string, theme: "light" | "dark"): AccentTokens {
   const background = THEME_BACKGROUNDS[theme];

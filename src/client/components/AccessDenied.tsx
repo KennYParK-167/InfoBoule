@@ -14,7 +14,7 @@ export function AccessDenied({ error }: { error: unknown }) {
         <p className="eyebrow">Erreur 404</p>
         <h1>Contenu introuvable</h1>
         <p className="muted">Ce contenu n'existe pas ou n'est pas publié.</p>
-        <Link to="/" className="button">
+        <Link to="/app" className="button">
           Retour à l'accueil
         </Link>
       </div>

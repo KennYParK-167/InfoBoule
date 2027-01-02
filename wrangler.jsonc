@@ -18,6 +18,7 @@
       "/sitemap.xml",
       "/robots.txt",
       "/",
+      "/app",
       "/docs/*",
       "/articles/*",
       "/technologies/*"

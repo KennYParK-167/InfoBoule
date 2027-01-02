@@ -37,7 +37,7 @@ export function RegisterPage() {
   const [result, setResult] = useState<RegisterResponse | null>(null);
   const [saved, setSaved] = useState(false);
 
-  if (user && !result) return <Navigate to="/" replace />;
+  if (user && !result) return <Navigate to="/app" replace />;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -88,7 +88,7 @@ export function RegisterPage() {
               disabled={!saved}
               onClick={() => {
                 notify("Compte créé. Bonne lecture !", "success");
-                navigate("/", { replace: true });
+                navigate("/app", { replace: true });
               }}
             >
               Continuer vers Infoboule

@@ -5,6 +5,7 @@ import { AuthProvider } from "./auth";
 import { PreferencesProvider } from "./lib/preferences";
 import { ToastProvider } from "./lib/toast";
 import { AppShell } from "./components/AppShell";
+import { LandingPage } from "./pages/LandingPage";
 import { HomePage } from "./pages/HomePage";
 import { TechnologiesPage } from "./pages/TechnologiesPage";
 import { TechnologyPage } from "./pages/TechnologyPage";
@@ -66,8 +67,9 @@ export function App() {
             <PreferencesProvider>
             <ScrollToTop />
             <Routes>
+              <Route path="/" element={<LandingPage />} />
               <Route element={<AppShell />}>
-                <Route path="/" element={<HomePage />} />
+                <Route path="/app" element={<HomePage />} />
                 <Route path="/technologies" element={<TechnologiesPage />} />
                 <Route path="/technologies/:slug" element={<TechnologyPage />} />
                 <Route path="/docs/:techSlug/:docSlug" element={<DocsLayout />}>

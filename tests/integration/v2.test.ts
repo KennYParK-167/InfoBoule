@@ -7,7 +7,7 @@ import { computeTotp } from "../../src/worker/lib/totp";
 import { createBenchmarkJpeg } from "../../src/worker/lib/jpeg";
 import { bytesToHex, hashIp } from "../../src/worker/lib/crypto";
 import { DASHBOARD_WIDGET_IDS } from "../../src/shared/constants";
-import { contrastRatio, deriveAccent, parseHex } from "../../src/shared/accent";
+import { contrastRatio, deriveAccent, parseHex, THEME_BACKGROUNDS } from "../../src/shared/accent";
 
 const testEnv = env as unknown as Env;
 const hasLocalHyperdrive = env.HYPERDRIVE.connectionString.includes("hyperdrive.local");
@@ -549,10 +549,10 @@ describe.skipIf(!hasLocalHyperdrive)("V2 — parcours complets (base réelle)", 
     const derived = deriveAccent("#ffff00");
     expect(derived).not.toBeNull();
     expect(
-      contrastRatio(parseHex(derived!.light.accent)!, parseHex("#ffffff")!),
+      contrastRatio(parseHex(derived!.light.accent)!, parseHex(THEME_BACKGROUNDS.light)!),
     ).toBeGreaterThanOrEqual(4.5);
     expect(
-      contrastRatio(parseHex(derived!.dark.accent)!, parseHex("#0d1117")!),
+      contrastRatio(parseHex(derived!.dark.accent)!, parseHex(THEME_BACKGROUNDS.dark)!),
     ).toBeGreaterThanOrEqual(4.5);
     expect(
       contrastRatio(parseHex(derived!.light.fg)!, parseHex(derived!.light.accent)!),
