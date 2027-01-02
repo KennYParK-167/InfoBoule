@@ -5,7 +5,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, errorMessage } from "../lib/api";
 import { useToast } from "../lib/toast";
 import { ErrorBox, Loading, SectionCard } from "../components/ui";
 
-export function AdminTaxonomies() {
+export function ArticleTaxonomies() {
   const queryClient = useQueryClient();
   const { notify } = useToast();
 
@@ -27,12 +27,6 @@ export function AdminTaxonomies() {
 
   return (
     <>
-      <header className="page-header">
-        <p className="eyebrow">Administration</p>
-        <h1>Taxonomies</h1>
-        <p className="lead">Catégories et tags utilisés pour classer les articles.</p>
-      </header>
-
       <SectionCard title="Catégories" id="categories-title">
         <CategoryManager
           query={categoriesQuery}

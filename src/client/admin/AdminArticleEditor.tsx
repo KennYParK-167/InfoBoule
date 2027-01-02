@@ -175,7 +175,7 @@ export function AdminArticleEditor() {
           <fieldset className="field checkbox-fieldset">
             <legend>Catégories</legend>
             {(categoriesQuery.data?.categories ?? []).length === 0 ? (
-              <p className="muted small">Aucune catégorie. Créez-en dans Taxonomies.</p>
+              <p className="muted small">Aucune catégorie. Créez-en dans la page Articles.</p>
             ) : (
               <div className="chip-checks">
                 {(categoriesQuery.data?.categories ?? []).map((category) => (
@@ -195,7 +195,7 @@ export function AdminArticleEditor() {
           <fieldset className="field checkbox-fieldset">
             <legend>Tags</legend>
             {(tagsQuery.data?.tags ?? []).length === 0 ? (
-              <p className="muted small">Aucun tag. Créez-en dans Taxonomies.</p>
+              <p className="muted small">Aucun tag. Créez-en dans la page Articles.</p>
             ) : (
               <div className="chip-checks">
                 {(tagsQuery.data?.tags ?? []).map((tag) => (

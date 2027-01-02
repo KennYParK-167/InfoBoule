@@ -271,7 +271,7 @@ npm run deploy
       Premium contrôlé côté serveur, rendu Markdown sécurisé (HTML brut échappé,
       coloration syntaxique, sommaire, liens externes sûrs).
 - [x] **Éditeur d'administration** : technologies, documentations, chapitres, pages,
-      articles, taxonomies, médiathèque (bucket privé servi par le Worker), aperçu
+      articles (avec catégories et tags), médiathèque (bucket privé servi par le Worker), aperçu
       Markdown rendu côté serveur, insertion de médias.
 - [x] **Communauté** : commentaires (réponses, likes, édition, suppression, mode
       anonyme), signalements et modération.

@@ -32,7 +32,6 @@ import { AdminDocumentation } from "./admin/AdminDocumentation";
 import { AdminPageEditor } from "./admin/AdminPageEditor";
 import { AdminArticles } from "./admin/AdminArticles";
 import { AdminArticleEditor } from "./admin/AdminArticleEditor";
-import { AdminTaxonomies } from "./admin/AdminTaxonomies";
 import { AdminMedia } from "./admin/AdminMedia";
 import { AdminComments } from "./admin/AdminComments";
 import { AdminPremium } from "./admin/AdminPremium";
@@ -96,7 +95,6 @@ export function App() {
                   <Route path="pages/:id" element={<AdminPageEditor />} />
                   <Route path="articles" element={<AdminArticles />} />
                   <Route path="articles/:id" element={<AdminArticleEditor />} />
-                  <Route path="taxonomies" element={<AdminTaxonomies />} />
                   <Route path="medias" element={<AdminMedia />} />
                   <Route path="commentaires" element={<AdminComments />} />
                   <Route path="premium" element={<AdminPremium />} />

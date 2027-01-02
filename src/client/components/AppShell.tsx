@@ -260,9 +260,6 @@ export function AppShell() {
               <NavLink to="/admin/articles" className={navClass}>
                 <FileTextIcon /> Articles
               </NavLink>
-              <NavLink to="/admin/taxonomies" className={navClass}>
-                <LayersIcon /> Taxonomies
-              </NavLink>
               <NavLink to="/admin/medias" className={navClass}>
                 <CodeIcon /> Médias
               </NavLink>

@@ -6,6 +6,7 @@ import type { ArticleSummary } from "@shared/types";
 import { apiGet, apiPost, errorMessage } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { AccessBadge, EmptyState, ErrorBox, Loading, SectionCard, StatusBadge } from "../components/ui";
+import { ArticleTaxonomies } from "./ArticleTaxonomies";
 
 export function AdminArticles() {
   const navigate = useNavigate();
@@ -42,6 +43,7 @@ export function AdminArticles() {
       <header className="page-header">
         <p className="eyebrow">Administration</p>
         <h1>Articles</h1>
+        <p className="lead">Rédigez les articles et gérez les catégories et tags qui servent à les classer.</p>
       </header>
 
       <SectionCard title="Nouvel article" id="new-article-title">
@@ -103,6 +105,8 @@ export function AdminArticles() {
           </div>
         )}
       </SectionCard>
+
+      <ArticleTaxonomies />
     </>
   );
 }
