@@ -34,7 +34,6 @@ interface AdminUserDetailResponse {
     userAgent: string | null;
   } | null;
   grants: Array<{ id: string; days: number; startsAt: string | null; endsAt: string | null; createdAt: string | null; codeHint: string | null }>;
-  activatedCodes: Array<{ id: string; hint: string; durationDays: number; status: string; activatedAt: string | null; subscriptionEndAt: string | null }>;
 }
 
 export function AdminUserDetail() {
@@ -190,11 +189,6 @@ export function AdminUserDetail() {
               </tbody>
             </table>
           </div>
-        )}
-        {data.activatedCodes.length > 0 && (
-          <p className="small muted">
-            Codes activés par ce compte : {data.activatedCodes.map((code) => `…${code.hint} (${code.durationDays} j, ${code.status})`).join(", ")}
-          </p>
         )}
       </SectionCard>
 

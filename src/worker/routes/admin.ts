@@ -168,7 +168,7 @@ adminRoutes.get("/users/:id", async (c) => {
   const user = rows[0];
   if (!user) throw notFound("Utilisateur introuvable.");
 
-  const [sessionResult, grantsResult, codesResult] = await Promise.all([
+  const [sessionResult, grantsResult] = await Promise.all([
     db.query<{
       id: string;
       created_at: Date;
@@ -196,20 +196,6 @@ adminRoutes.get("/users/:id", async (c) => {
          LEFT JOIN infoboule.premium_codes pc ON pc.id = g.code_id
         WHERE g.user_id = $1
         ORDER BY g.created_at DESC LIMIT 20`,
-      [id],
-    ),
-    db.query<{
-      id: string;
-      hint: string;
-      duration_days: number;
-      status: string;
-      activated_at: Date | null;
-      subscription_end_at: Date | null;
-    }>(
-      `SELECT id, code_hint AS hint, duration_days, status, activated_at, subscription_end_at
-         FROM infoboule.premium_codes
-        WHERE activated_by = $1
-        ORDER BY activated_at DESC NULLS LAST LIMIT 20`,
       [id],
     ),
   ]);
@@ -250,14 +236,6 @@ adminRoutes.get("/users/:id", async (c) => {
       endsAt: iso(row.ends_at),
       createdAt: iso(row.created_at),
       codeHint: row.code_hint,
-    })),
-    activatedCodes: codesResult.rows.map((row) => ({
-      id: row.id,
-      hint: row.hint,
-      durationDays: row.duration_days,
-      status: row.status,
-      activatedAt: iso(row.activated_at),
-      subscriptionEndAt: iso(row.subscription_end_at),
     })),
   });
 });
