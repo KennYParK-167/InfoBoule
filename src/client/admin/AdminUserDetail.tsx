@@ -113,9 +113,6 @@ export function AdminUserDetail() {
             <div><dt>Bio</dt><dd>{user.bio ?? "—"}</dd></div>
             <div><dt>Statut affiché</dt><dd>{user.statusText ?? "—"}</dd></div>
           </dl>
-          <p className="small muted">
-            Profil public : <Link to={`/@${encodeURIComponent(user.username)}`}>/@{user.username}</Link>
-          </p>
         </SectionCard>
 
         <SectionCard title="Actions" id="user-actions-title">

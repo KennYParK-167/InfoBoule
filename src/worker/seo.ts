@@ -6,7 +6,7 @@ export interface PageMeta {
   description: string;
   robots: "index" | "noindex";
   canonicalPath: string | null;
-  ogType: "website" | "article" | "profile";
+  ogType: "website" | "article";
   siteName: string;
   jsonLd?: Record<string, unknown>;
 }
@@ -276,49 +276,6 @@ export async function resolveMeta(env: Env, db: Client, pathname: string): Promi
     });
   }
 
-  // Profils publics : /@pseudonyme
-  const profileMatch = /^\/@([^/]+)\/?$/.exec(pathname);
-  if (profileMatch) {
-    const username = decodeURIComponent(profileMatch[1]!);
-    const { rows } = await db.query<{
-      username: string;
-      display_name: string;
-      profile_visibility: string;
-      bio: string | null;
-    }>(
-      `SELECT username::text AS username, display_name::text AS display_name, profile_visibility, bio
-         FROM infoboule.users WHERE username = $1`,
-      [username],
-    );
-    const profile = rows[0];
-    if (!profile) return notFound;
-    if (profile.profile_visibility !== "public") {
-      return baseMeta(site, {
-        title: `${profile.display_name} (@${profile.username}) — ${site.title}`,
-        description: `Profil de ${profile.display_name} sur ${site.title}.`,
-        robots: "noindex",
-        canonicalPath: `/@${profile.username}`,
-        ogType: "profile",
-      });
-    }
-    const description = profile.bio ?? `Profil de ${profile.display_name} (@${profile.username}) sur ${site.title}.`;
-    return baseMeta(site, {
-      title: `${profile.display_name} (@${profile.username}) — ${site.title}`,
-      description: toPlainExcerpt(description, 180),
-      robots: "index",
-      canonicalPath: `/@${profile.username}`,
-      ogType: "profile",
-      jsonLd: {
-        "@context": "https://schema.org",
-        "@type": "Person",
-        name: profile.display_name,
-        alternateName: `@${profile.username}`,
-        description: profile.bio ?? undefined,
-        url: `${env.APP_URL}/@${profile.username}`,
-      },
-    });
-  }
-
   return notFound;
 }
 
@@ -332,7 +289,7 @@ export function injectMeta(html: string, meta: PageMeta, appUrl: string): string
     `<meta name="description" content="${escapeHtml(description)}" />`,
     `<meta name="robots" content="${meta.robots === "index" ? "index, follow" : "noindex, nofollow"}" />`,
     `<meta property="og:site_name" content="${escapeHtml(meta.siteName)}" />`,
-    `<meta property="og:type" content="${meta.ogType === "article" ? "article" : meta.ogType === "profile" ? "profile" : "website"}" />`,
+    `<meta property="og:type" content="${meta.ogType}" />`,
     `<meta property="og:title" content="${escapeHtml(meta.title)}" />`,
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:locale" content="fr_FR" />`,
@@ -413,15 +370,6 @@ export async function buildSitemap(env: Env, db: Client): Promise<string> {
   );
   for (const row of articles.rows) {
     urls.push({ loc: `${env.APP_URL}/articles/${row.slug}`, lastmod: row.updated_at.toISOString() });
-  }
-
-  const profiles = await db.query<{ username: string }>(
-    `SELECT username::text AS username FROM infoboule.users
-      WHERE profile_visibility = 'public' AND account_status = 'active'
-      ORDER BY created_at LIMIT 2000`,
-  );
-  for (const row of profiles.rows) {
-    urls.push({ loc: `${env.APP_URL}/@${row.username}` });
   }
 
   const body = urls

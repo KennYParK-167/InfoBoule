@@ -219,23 +219,10 @@ export interface SearchResult {
   context?: string | null;
 }
 
-export interface PublicProfile {
-  username: string;
-  displayName?: string;
-  avatarUrl: string | null;
-  private: boolean;
-  bio?: string | null;
-  statusText?: string | null;
-  role?: Role;
-  premiumLabel?: PremiumLabel | null;
-  createdAt?: string;
-}
-
 export interface CommentAuthor {
   username: string | null;
   displayName: string;
   avatarUrl: string | null;
-  profileUrl: string | null;
   anonymous: boolean;
   deleted?: boolean;
 }

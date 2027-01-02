@@ -22,7 +22,6 @@ import { RegisterPage } from "./pages/RegisterPage";
 import { RecoveryPage } from "./pages/RecoveryPage";
 import { AccountPage } from "./pages/AccountPage";
 import { PremiumPage } from "./pages/PremiumPage";
-import { ProfilePage } from "./pages/ProfilePage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { AdminLayout } from "./admin/AdminLayout";
 import { AdminDashboard } from "./admin/AdminDashboard";
@@ -87,7 +86,6 @@ export function App() {
                 <Route path="/historique" element={<HistoryPage />} />
                 <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/premium" element={<PremiumPage />} />
-                <Route path="/@:username" element={<ProfilePage />} />
 
                 <Route path="/admin" element={<AdminLayout />}>
                   <Route index element={<AdminDashboard />} />

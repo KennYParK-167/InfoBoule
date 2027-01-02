@@ -296,13 +296,7 @@ function CommentBody({
       <header className="comment-header">
         <Avatar url={comment.author.avatarUrl} name={comment.author.displayName} size={28} />
         <div className="comment-meta">
-          {comment.author.profileUrl ? (
-            <Link to={comment.author.profileUrl} className="comment-author">
-              {comment.author.displayName}
-            </Link>
-          ) : (
-            <span className="comment-author">{comment.author.displayName}</span>
-          )}
+          <span className="comment-author">{comment.author.displayName}</span>
           <span className="muted comment-date">
             {formatRelative(comment.createdAt)}
             {comment.editedAt ? " · modifié" : ""}

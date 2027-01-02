@@ -98,14 +98,13 @@ async function loadCommentTree(
     const deleted = row.status === "deleted" || !row.user_id;
     const hiddenIdentity = row.is_anonymous && !isAdmin && !deleted;
     const author: CommentAuthor = deleted
-      ? { username: null, displayName: "", avatarUrl: null, profileUrl: null, anonymous: false, deleted: true }
+      ? { username: null, displayName: "", avatarUrl: null, anonymous: false, deleted: true }
       : hiddenIdentity
-        ? { username: null, displayName: "Anonyme", avatarUrl: null, profileUrl: null, anonymous: true }
+        ? { username: null, displayName: "Anonyme", avatarUrl: null, anonymous: true }
         : {
             username: row.username,
             displayName: row.display_name ?? "Membre",
             avatarUrl: publicAvatarUrl(env, row.avatar_key),
-            profileUrl: row.username ? `/@${encodeURIComponent(row.username)}` : null,
             anonymous: row.is_anonymous,
           };
     return {

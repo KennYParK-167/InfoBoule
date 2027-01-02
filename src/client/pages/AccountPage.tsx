@@ -182,7 +182,7 @@ function ProfileSection({
               checked={visibility === "public"}
               onChange={() => setVisibility("public")}
             />
-            Public — votre nom affiché, votre bio et votre statut sont visibles sur /@{user.username}.
+            Public — votre nom affiché, votre bio et votre statut sont visibles.
           </label>
           <label className="checkbox-label">
             <input
@@ -203,9 +203,6 @@ function ProfileSection({
           <button type="submit" className="button button-primary" disabled={pending}>
             {pending ? "Enregistrement…" : "Enregistrer le profil"}
           </button>
-          <Link to={`/@${encodeURIComponent(user.username)}`} className="button button-ghost">
-            Voir mon profil public
-          </Link>
         </div>
       </form>
     </SectionCard>

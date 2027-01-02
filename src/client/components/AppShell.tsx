@@ -229,9 +229,6 @@ export function AppShell() {
                 <NavLink to="/premium" className={navClass}>
                   <SparkleIcon /> Premium
                 </NavLink>
-                <NavLink to={`/@${encodeURIComponent(user.username)}`} className={navClass}>
-                  <CodeIcon /> Profil public
-                </NavLink>
               </>
             ) : (
               <>
@@ -386,9 +383,6 @@ export function AppShell() {
                     </Link>
                     <Link to="/premium" role="menuitem" className="dropdown-item">
                       Abonnement Premium
-                    </Link>
-                    <Link to={`/@${encodeURIComponent(user.username)}`} role="menuitem" className="dropdown-item">
-                      Profil public
                     </Link>
                     {isAdmin && (
                       <Link to="/admin" role="menuitem" className="dropdown-item">
