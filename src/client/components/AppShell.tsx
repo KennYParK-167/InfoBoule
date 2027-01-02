@@ -205,9 +205,6 @@ export function AppShell() {
             <NavLink to="/articles" className={navClass}>
               <FileTextIcon /> Articles
             </NavLink>
-            <NavLink to="/recherche" className={navClass}>
-              <SearchIcon /> Recherche
-            </NavLink>
           </div>
 
           <div className="nav-group">
