@@ -1343,6 +1343,18 @@ describe.skipIf(!hasLocalHyperdrive)("V2 — parcours complets (base réelle)", 
       return result.rows[0]!.count;
     });
     expect(leftover).toBe(0);
+
+    // Tout supprimer vide les notifications de l'utilisateur.
+    const clearNotifications = await api("DELETE", "/api/me/notifications", {
+      cookie: memberA.cookie,
+    });
+    expect(clearNotifications.status).toBe(200);
+    expect(clearNotifications.body.unreadCount).toBe(0);
+    const afterClear = await api("GET", "/api/me/notifications?pageSize=100", {
+      cookie: memberA.cookie,
+    });
+    expect(afterClear.body.total).toBe(0);
+    expect(afterClear.body.notifications).toHaveLength(0);
   }, 300_000);
 
   it("gère la médiathèque centralisée (upload, doublon, vignette, usage, remplacement, suppression)", async () => {

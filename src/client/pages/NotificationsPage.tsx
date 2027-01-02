@@ -64,6 +64,21 @@ export function NotificationsPage() {
     onError: (error) => notify(errorMessage(error), "error"),
   });
 
+  const clearNotifications = useMutation({
+    mutationFn: () => apiDelete<{ ok: boolean; cleared: number }>("/me/notifications"),
+    onSuccess: (result) => {
+      setPage(1);
+      notify(
+        result.cleared > 0
+          ? "Toutes les notifications ont été supprimées."
+          : "Aucune notification à supprimer.",
+        result.cleared > 0 ? "success" : "info",
+      );
+      invalidateNotifications(queryClient);
+    },
+    onError: (error) => notify(errorMessage(error), "error"),
+  });
+
   if (loading) return <Loading />;
   if (!user) return <Navigate to="/connexion" state={{ from: "/notifications" }} replace />;
 
@@ -113,14 +128,28 @@ export function NotificationsPage() {
             Non lues{data ? ` (${data.unreadCount})` : ""}
           </button>
         </div>
-        <button
-          type="button"
-          className="button button-sm"
-          disabled={markAllRead.isPending || !data || data.unreadCount === 0}
-          onClick={() => markAllRead.mutate()}
-        >
-          Tout marquer comme lu
-        </button>
+        <div className="button-row">
+          <button
+            type="button"
+            className="button button-sm"
+            disabled={markAllRead.isPending || !data || data.unreadCount === 0}
+            onClick={() => markAllRead.mutate()}
+          >
+            Tout marquer comme lu
+          </button>
+          <button
+            type="button"
+            className="button button-danger button-sm"
+            disabled={clearNotifications.isPending || !data || (data.total === 0 && data.unreadCount === 0)}
+            onClick={() => {
+              if (window.confirm("Supprimer toutes vos notifications ? Cette action est irréversible.")) {
+                clearNotifications.mutate();
+              }
+            }}
+          >
+            Tout supprimer
+          </button>
+        </div>
       </div>
 
       {query.isLoading && <Loading label="Chargement des notifications…" />}

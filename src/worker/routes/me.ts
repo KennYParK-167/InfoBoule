@@ -679,6 +679,13 @@ meRoutes.post("/me/notifications/:id/read", requireAuth, async (c) => {
   return c.json({ ok: true, unreadCount: await unreadCount(db, user.id) });
 });
 
+meRoutes.delete("/me/notifications", requireAuth, async (c) => {
+  const db = c.get("db");
+  const user = c.get("user")!;
+  const result = await db.query(`DELETE FROM infoboule.notifications WHERE user_id = $1`, [user.id]);
+  return c.json({ ok: true, cleared: result.rowCount ?? 0, unreadCount: 0 });
+});
+
 meRoutes.delete("/me/notifications/:id", requireAuth, async (c) => {
   const db = c.get("db");
   const user = c.get("user")!;
