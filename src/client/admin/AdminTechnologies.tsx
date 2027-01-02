@@ -57,25 +57,29 @@ export function AdminTechnologies() {
         slug: techSlug.trim() || undefined,
         description: techDescription.trim() || null,
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
       setTechName("");
       setTechSlug("");
       setTechDescription("");
       setTechError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-technologies"] }),
+        queryClient.invalidateQueries({ queryKey: ["technologies"] }),
+      ]);
       notify("Technologie créée.", "success");
-      void queryClient.invalidateQueries({ queryKey: ["admin-technologies"] });
-      void queryClient.invalidateQueries({ queryKey: ["technologies"] });
     },
     onError: (err) => setTechError(errorMessage(err)),
   });
 
   const deleteTech = useMutation({
     mutationFn: (id: string) => apiDelete(`/admin/technologies/${id}`),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-technologies"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-documentations"] }),
+        queryClient.invalidateQueries({ queryKey: ["technologies"] }),
+      ]);
       notify("Technologie supprimée.", "success");
-      void queryClient.invalidateQueries({ queryKey: ["admin-technologies"] });
-      void queryClient.invalidateQueries({ queryKey: ["admin-documentations"] });
-      void queryClient.invalidateQueries({ queryKey: ["technologies"] });
     },
     onError: (err) => notify(errorMessage(err), "error"),
   });
@@ -98,10 +102,12 @@ export function AdminTechnologies() {
 
   const deleteDoc = useMutation({
     mutationFn: (id: string) => apiDelete(`/admin/documentations/${id}`),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-documentations"] }),
+        queryClient.invalidateQueries({ queryKey: ["technologies"] }),
+      ]);
       notify("Documentation supprimée.", "success");
-      void queryClient.invalidateQueries({ queryKey: ["admin-documentations"] });
-      void queryClient.invalidateQueries({ queryKey: ["technologies"] });
     },
     onError: (err) => notify(errorMessage(err), "error"),
   });
@@ -149,7 +155,7 @@ export function AdminTechnologies() {
           {techError && <p className="form-error" role="alert">{techError}</p>}
           <div className="form-actions">
             <button type="submit" className="button button-primary" disabled={createTech.isPending}>
-              {createTech.isPending ? "Création…" : "Créer la technologie"}
+              {createTech.isPending ? "Création en cours…" : "Créer la technologie"}
             </button>
           </div>
         </form>
@@ -169,7 +175,10 @@ export function AdminTechnologies() {
                 {technologies.map((tech) => (
                   <tr key={tech.id}>
                     <td>
-                      <TechNameEditor tech={tech} onSaved={() => void queryClient.invalidateQueries({ queryKey: ["admin-technologies"] })} />
+                      <TechNameEditor
+                        tech={tech}
+                        onSaved={() => queryClient.invalidateQueries({ queryKey: ["admin-technologies"] })}
+                      />
                     </td>
                     <td><code>{tech.slug}</code></td>
                     <td className="small">{tech.description ?? "—"}</td>
@@ -179,11 +188,12 @@ export function AdminTechnologies() {
                       <button
                         type="button"
                         className="button button-danger button-sm"
+                        disabled={deleteTech.isPending}
                         onClick={() => {
                           if (window.confirm(`Supprimer la technologie « ${tech.name} » et toutes ses documentations ?`)) deleteTech.mutate(tech.id);
                         }}
                       >
-                        Supprimer
+                        {deleteTech.isPending && deleteTech.variables === tech.id ? "Suppression…" : "Supprimer"}
                       </button>
                     </td>
                   </tr>
@@ -235,7 +245,7 @@ export function AdminTechnologies() {
             {docError && <p className="form-error" role="alert">{docError}</p>}
             <div className="form-actions">
               <button type="submit" className="button button-primary" disabled={createDoc.isPending}>
-                {createDoc.isPending ? "Création…" : "Créer la documentation"}
+                {createDoc.isPending ? "Création en cours…" : "Créer la documentation"}
               </button>
             </div>
           </form>
@@ -267,11 +277,12 @@ export function AdminTechnologies() {
                         <button
                           type="button"
                           className="button button-danger button-sm"
+                          disabled={deleteDoc.isPending}
                           onClick={() => {
                             if (window.confirm(`Supprimer la documentation « ${doc.title} » et tout son contenu ?`)) deleteDoc.mutate(doc.id);
                           }}
                         >
-                          Supprimer
+                          {deleteDoc.isPending && deleteDoc.variables === doc.id ? "Suppression…" : "Supprimer"}
                         </button>
                       </div>
                     </td>
@@ -286,9 +297,10 @@ export function AdminTechnologies() {
   );
 }
 
-function TechNameEditor({ tech, onSaved }: { tech: TechnologyItem; onSaved: () => void }) {
+function TechNameEditor({ tech, onSaved }: { tech: TechnologyItem; onSaved: () => Promise<void> }) {
   const { notify } = useToast();
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [name, setName] = useState(tech.name);
   const [description, setDescription] = useState(tech.description ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -304,13 +316,16 @@ function TechNameEditor({ tech, onSaved }: { tech: TechnologyItem; onSaved: () =
 
   const save = async () => {
     setError(null);
+    setSaving(true);
     try {
       await apiPatch(`/admin/technologies/${tech.id}`, { name: name.trim(), description: description.trim() || null });
-      notify("Technologie mise à jour.", "success");
+      await onSaved();
       setEditing(false);
-      onSaved();
+      notify("Technologie mise à jour.", "success");
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -319,8 +334,10 @@ function TechNameEditor({ tech, onSaved }: { tech: TechnologyItem; onSaved: () =
       <input type="text" value={name} onChange={(event) => setName(event.target.value)} aria-label="Nom de la technologie" maxLength={80} />
       <input type="text" value={description} onChange={(event) => setDescription(event.target.value)} aria-label="Description de la technologie" placeholder="Description" maxLength={500} />
       <div className="button-row">
-        <button type="button" className="button button-primary button-sm" onClick={() => void save()}>Enregistrer</button>
-        <button type="button" className="button button-ghost button-sm" onClick={() => setEditing(false)}>Annuler</button>
+        <button type="button" className="button button-primary button-sm" disabled={saving} onClick={() => void save()}>
+          {saving ? "Enregistrement…" : "Enregistrer"}
+        </button>
+        <button type="button" className="button button-ghost button-sm" disabled={saving} onClick={() => setEditing(false)}>Annuler</button>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>

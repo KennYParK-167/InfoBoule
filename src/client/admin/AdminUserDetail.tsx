@@ -54,27 +54,27 @@ export function AdminUserDetail() {
   }, [id]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-user", id] });
-  const onDone = (message: string) => {
+  const onDone = async (message: string) => {
+    await refresh();
     notify(message, "success");
-    void refresh();
   };
   const onError = (err: unknown) => setError(errorMessage(err));
 
   const patchUser = useMutation({
     mutationFn: (body: Record<string, unknown>) => apiPatch(`/admin/users/${id}`, body),
-    onSuccess: () => onDone("Utilisateur mis à jour."),
+    onSuccess: async () => onDone("Utilisateur mis à jour."),
     onError,
   });
 
   const revokeSession = useMutation({
     mutationFn: () => apiPost(`/admin/users/${id}/revoke-session`),
-    onSuccess: () => onDone("Session révoquée."),
+    onSuccess: async () => onDone("Session révoquée."),
     onError,
   });
 
   const reset2fa = useMutation({
     mutationFn: () => apiPost(`/admin/users/${id}/revoke-2fa`),
-    onSuccess: () => onDone("Double authentification réinitialisée."),
+    onSuccess: async () => onDone("Double authentification réinitialisée."),
     onError,
   });
 
@@ -140,10 +140,10 @@ export function AdminUserDetail() {
                 </button>
               )}
               <button type="button" className="button button-sm" disabled={!data.activeSession || revokeSession.isPending} onClick={() => { if (window.confirm("Révoquer la session active de cet utilisateur ?")) revokeSession.mutate(); }}>
-                Révoquer la session active
+                {revokeSession.isPending ? "Révocation…" : "Révoquer la session active"}
               </button>
               <button type="button" className="button button-danger button-sm" disabled={!user.totpEnabled || reset2fa.isPending} onClick={() => { if (window.confirm("Réinitialiser la 2FA de cet utilisateur ? Toutes ses sessions seront fermées.")) reset2fa.mutate(); }}>
-                Réinitialiser la 2FA
+                {reset2fa.isPending ? "Réinitialisation…" : "Réinitialiser la 2FA"}
               </button>
             </div>
             <p className="small muted">

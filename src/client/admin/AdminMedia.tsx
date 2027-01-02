@@ -6,6 +6,7 @@ import { validateMediaFile } from "@shared/media";
 import { ApiError, apiDelete, apiGet, apiPatch, apiUpload, errorMessage } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import { useToast } from "../lib/toast";
+import { cacheUploadedMedia } from "../lib/mediaCache";
 import { EmptyState, ErrorBox, Loading, Modal, SectionCard } from "../components/ui";
 
 function duplicateMessage(error: unknown): string {
@@ -54,9 +55,11 @@ export function AdminMedia() {
   const [pending, setPending] = useState(false);
   const [usageMedia, setUsageMedia] = useState<AdminMediaItem | null>(null);
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["admin-media"] });
-    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-media"] }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+    ]);
   };
 
   const upload = async (event: FormEvent) => {
@@ -78,7 +81,9 @@ export function AdminMedia() {
       if (name.trim()) form.append("name", name.trim());
       if (altText.trim()) form.append("altText", altText.trim());
       if (caption.trim()) form.append("caption", caption.trim());
-      await apiUpload("/admin/media", form);
+      const response = await apiUpload<{ media: AdminMediaItem }>("/admin/media", form);
+      cacheUploadedMedia(queryClient, response.media);
+      await refresh();
       setFile(null);
       setName("");
       setAltText("");
@@ -86,7 +91,6 @@ export function AdminMedia() {
       const input = document.getElementById("media-file") as HTMLInputElement | null;
       if (input) input.value = "";
       notify("Média téléversé.", "success");
-      refresh();
     } catch (err) {
       setError(duplicateMessage(err));
     } finally {
@@ -188,7 +192,7 @@ export function AdminMedia() {
           )}
           <div className="form-actions">
             <button type="submit" className="button button-primary" disabled={pending}>
-              {pending ? "Téléversement…" : "Téléverser"}
+              {pending ? "Téléversement en cours…" : "Téléverser"}
             </button>
           </div>
         </form>
@@ -281,7 +285,7 @@ function MediaCard({
   notify,
 }: {
   media: AdminMediaItem;
-  onChanged: () => void;
+  onChanged: () => Promise<void>;
   onCopy: () => void;
   onCopyUrl: () => void;
   onShowUsage: () => void;
@@ -291,21 +295,26 @@ function MediaCard({
   const [altText, setAltText] = useState(media.altText ?? "");
   const [caption, setCaption] = useState(media.caption ?? "");
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [replacing, setReplacing] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const replaceInput = useRef<HTMLInputElement>(null);
 
   const save = async () => {
+    setSaving(true);
     try {
       await apiPatch(`/admin/media/${media.id}`, {
         name: name.trim(),
         altText: altText.trim() || null,
         caption: caption.trim() || null,
       });
-      notify("Média mis à jour.", "success");
+      await onChanged();
       setEditing(false);
-      onChanged();
+      notify("Média mis à jour.", "success");
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -323,8 +332,8 @@ function MediaCard({
       const form = new FormData();
       form.append("file", nextFile);
       await apiUpload(`/admin/media/${media.id}/replace`, form);
+      await onChanged();
       notify("Média remplacé.", "success");
-      onChanged();
     } catch (err) {
       notify(duplicateMessage(err), "error");
     } finally {
@@ -334,12 +343,15 @@ function MediaCard({
 
   const remove = async () => {
     if (!window.confirm(`Supprimer définitivement « ${media.name} » ?`)) return;
+    setRemoving(true);
     try {
       await apiDelete(`/admin/media/${media.id}`);
+      await onChanged();
       notify("Média supprimé.", "success");
-      onChanged();
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -394,10 +406,20 @@ function MediaCard({
               />
             </label>
             <div className="button-row">
-              <button type="button" className="button button-primary button-sm" onClick={() => void save()}>
-                Enregistrer
+              <button
+                type="button"
+                className="button button-primary button-sm"
+                onClick={() => void save()}
+                disabled={saving}
+              >
+                {saving ? "Enregistrement…" : "Enregistrer"}
               </button>
-              <button type="button" className="button button-ghost button-sm" onClick={() => setEditing(false)}>
+              <button
+                type="button"
+                className="button button-ghost button-sm"
+                onClick={() => setEditing(false)}
+                disabled={saving}
+              >
                 Annuler
               </button>
             </div>
@@ -415,13 +437,19 @@ function MediaCard({
               <button type="button" className="button button-ghost button-sm" onClick={onCopyUrl}>
                 Copier l'URL
               </button>
-              <button type="button" className="button button-ghost button-sm" onClick={() => setEditing(true)}>
+              <button
+                type="button"
+                className="button button-ghost button-sm"
+                onClick={() => setEditing(true)}
+                disabled={replacing || removing}
+              >
                 Modifier
               </button>
               <button
                 type="button"
                 className="button button-ghost button-sm"
                 onClick={onShowUsage}
+                disabled={saving || replacing || removing}
               >
                 Utilisations ({media.usageCount})
               </button>
@@ -429,18 +457,18 @@ function MediaCard({
                 type="button"
                 className="button button-ghost button-sm"
                 onClick={() => replaceInput.current?.click()}
-                disabled={replacing}
+                disabled={replacing || removing}
               >
-                {replacing ? "Remplacement…" : "Remplacer"}
+                {replacing ? "Remplacement en cours…" : "Remplacer"}
               </button>
               <button
                 type="button"
                 className="button button-danger button-sm"
                 onClick={() => void remove()}
-                disabled={media.usageCount > 0}
+                disabled={media.usageCount > 0 || removing || replacing}
                 title={media.usageCount > 0 ? "Média encore utilisé dans un contenu" : undefined}
               >
-                Supprimer
+                {removing ? "Suppression en cours…" : "Supprimer"}
               </button>
             </div>
             <input

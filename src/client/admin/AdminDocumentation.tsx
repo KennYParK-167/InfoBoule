@@ -40,6 +40,9 @@ export function AdminDocumentation() {
   const [pageSlug, setPageSlug] = useState("");
   const [pageAccess, setPageAccess] = useState<AccessLevel>("public");
   const [pageError, setPageError] = useState<string | null>(null);
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [addingChapter, setAddingChapter] = useState(false);
+  const [addingPage, setAddingPage] = useState(false);
 
   const doc = query.data?.documentation;
 
@@ -59,14 +62,17 @@ export function AdminDocumentation() {
   if (!doc) return null;
   const chapters = query.data?.chapters ?? [];
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["admin-documentation", id] });
-    void queryClient.invalidateQueries({ queryKey: ["admin-documentations"] });
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-documentation", id] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-documentations"] }),
+    ]);
   };
 
   const saveDoc = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
+    setSavingDoc(true);
     try {
       await apiPatch(`/admin/documentations/${id}`, {
         technologyId,
@@ -77,17 +83,22 @@ export function AdminDocumentation() {
         status,
         sortOrder,
       });
+      await Promise.all([
+        refresh(),
+        queryClient.invalidateQueries({ queryKey: ["technologies"] }),
+      ]);
       notify("Documentation enregistrée.", "success");
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: ["technologies"] });
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setSavingDoc(false);
     }
   };
 
   const addChapter = async (event: FormEvent) => {
     event.preventDefault();
     setChapterError(null);
+    setAddingChapter(true);
     try {
       await apiPost(`/admin/documentations/${id}/chapters`, {
         title: chapterTitle.trim(),
@@ -95,10 +106,12 @@ export function AdminDocumentation() {
       });
       setChapterTitle("");
       setChapterSlug("");
+      await refresh();
       notify("Chapitre ajouté.", "success");
-      refresh();
     } catch (err) {
       setChapterError(errorMessage(err));
+    } finally {
+      setAddingChapter(false);
     }
   };
 
@@ -109,6 +122,7 @@ export function AdminDocumentation() {
       setPageError("Choisissez un chapitre.");
       return;
     }
+    setAddingPage(true);
     try {
       const response = await apiPost<{ page: { id: string } }>(`/admin/chapters/${newPageChapterId}/pages`, {
         title: pageTitle.trim(),
@@ -116,10 +130,12 @@ export function AdminDocumentation() {
         accessLevel: pageAccess,
         status: "draft",
       });
+      await queryClient.invalidateQueries({ queryKey: ["admin-documentation", id] });
       notify("Page créée en brouillon. Vous pouvez la rédiger.", "success");
       navigate(`/admin/pages/${response.page.id}`);
     } catch (err) {
       setPageError(errorMessage(err));
+      setAddingPage(false);
     }
   };
 
@@ -189,7 +205,9 @@ export function AdminDocumentation() {
           </label>
           {error && <p className="form-error" role="alert">{error}</p>}
           <div className="form-actions">
-            <button type="submit" className="button button-primary">Enregistrer</button>
+            <button type="submit" className="button button-primary" disabled={savingDoc}>
+              {savingDoc ? "Enregistrement en cours…" : "Enregistrer"}
+            </button>
           </div>
         </form>
       </SectionCard>
@@ -208,7 +226,9 @@ export function AdminDocumentation() {
           </div>
           {chapterError && <p className="form-error" role="alert">{chapterError}</p>}
           <div className="form-actions">
-            <button type="submit" className="button button-primary button-sm">Ajouter le chapitre</button>
+            <button type="submit" className="button button-primary button-sm" disabled={addingChapter}>
+              {addingChapter ? "Ajout en cours…" : "Ajouter le chapitre"}
+            </button>
           </div>
         </form>
       </SectionCard>
@@ -266,7 +286,9 @@ export function AdminDocumentation() {
             </div>
             {pageError && <p className="form-error" role="alert">{pageError}</p>}
             <div className="form-actions">
-              <button type="submit" className="button button-primary">Créer la page (brouillon)</button>
+              <button type="submit" className="button button-primary" disabled={addingPage}>
+                {addingPage ? "Création en cours…" : "Créer la page (brouillon)"}
+              </button>
             </div>
           </form>
         </SectionCard>
@@ -285,7 +307,7 @@ function ChapterAdmin({
   chapter: AdminDocumentationDetail["chapters"][number];
   docSlug: string;
   techSlug: string;
-  onChanged: () => void;
+  onChanged: () => Promise<void>;
   notify: (message: string, kind?: "success" | "error" | "info") => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -295,28 +317,28 @@ function ChapterAdmin({
 
   const save = useMutation({
     mutationFn: () => apiPatch(`/admin/chapters/${chapter.id}`, { title: title.trim(), slug: slug.trim(), sortOrder }),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await onChanged();
       setEditing(false);
       notify("Chapitre mis à jour.", "success");
-      onChanged();
     },
     onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const remove = useMutation({
     mutationFn: () => apiDelete(`/admin/chapters/${chapter.id}`),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await onChanged();
       notify("Chapitre supprimé.", "success");
-      onChanged();
     },
     onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const deletePage = useMutation({
     mutationFn: (pageId: string) => apiDelete(`/admin/pages/${pageId}`),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await onChanged();
       notify("Page supprimée.", "success");
-      onChanged();
     },
     onError: (err) => notify(errorMessage(err), "error"),
   });
@@ -330,8 +352,10 @@ function ChapterAdmin({
             <input type="text" value={slug} onChange={(event) => setSlug(event.target.value)} aria-label="Slug du chapitre" maxLength={100} />
             <input type="number" value={sortOrder} onChange={(event) => setSortOrder(Number(event.target.value))} aria-label="Ordre du chapitre" className="input-narrow" />
             <div className="button-row">
-              <button type="button" className="button button-primary button-sm" onClick={() => save.mutate()} disabled={save.isPending}>Enregistrer</button>
-              <button type="button" className="button button-ghost button-sm" onClick={() => setEditing(false)}>Annuler</button>
+              <button type="button" className="button button-primary button-sm" onClick={() => save.mutate()} disabled={save.isPending}>
+                {save.isPending ? "Enregistrement…" : "Enregistrer"}
+              </button>
+              <button type="button" className="button button-ghost button-sm" onClick={() => setEditing(false)} disabled={save.isPending}>Annuler</button>
             </div>
           </div>
         ) : (
@@ -343,11 +367,12 @@ function ChapterAdmin({
               <button
                 type="button"
                 className="button button-danger button-sm"
+                disabled={remove.isPending}
                 onClick={() => {
                   if (window.confirm(`Supprimer le chapitre « ${chapter.title} » et toutes ses pages ?`)) remove.mutate();
                 }}
               >
-                Supprimer
+                {remove.isPending ? "Suppression…" : "Supprimer"}
               </button>
             </div>
           </>
@@ -378,11 +403,12 @@ function ChapterAdmin({
                 <button
                   type="button"
                   className="button button-danger button-sm"
+                  disabled={deletePage.isPending}
                   onClick={() => {
                     if (window.confirm(`Supprimer la page « ${page.title} » ?`)) deletePage.mutate(page.id);
                   }}
                 >
-                  Supprimer
+                  {deletePage.isPending && deletePage.variables === page.id ? "Suppression…" : "Supprimer"}
                 </button>
               </div>
             </li>

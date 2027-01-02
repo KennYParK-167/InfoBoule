@@ -34,6 +34,7 @@ export function AdminPageEditor() {
   const [chapterId, setChapterId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
 
   const page = query.data?.page;
 
@@ -67,9 +68,11 @@ export function AdminPageEditor() {
         chapterId,
       });
       queryClient.setQueryData(["admin-page", id], { page: { ...response.page, chapters: page.chapters } });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-documentation", page.documentationId] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-documentations"] }),
+      ]);
       notify(status === "published" ? "Page enregistrée et publiée." : "Page enregistrée (brouillon).", "success");
-      void queryClient.invalidateQueries({ queryKey: ["admin-documentation", page.documentationId] });
-      void queryClient.invalidateQueries({ queryKey: ["admin-documentations"] });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -79,13 +82,16 @@ export function AdminPageEditor() {
 
   const remove = async () => {
     if (!window.confirm(`Supprimer définitivement la page « ${page.title} » ?`)) return;
+    setRemoving(true);
     try {
       await apiDelete(`/admin/pages/${id}`);
+      await queryClient.invalidateQueries({ queryKey: ["admin-documentation", page.documentationId] });
       notify("Page supprimée.", "success");
-      void queryClient.invalidateQueries({ queryKey: ["admin-documentation", page.documentationId] });
       navigate(`/admin/documentations/${page.documentationId}`);
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -185,8 +191,8 @@ export function AdminPageEditor() {
           <Link to={`/admin/documentations/${page.documentationId}`} className="button button-ghost">
             Retour à la documentation
           </Link>
-          <button type="button" className="button button-danger" onClick={() => void remove()}>
-            Supprimer la page
+          <button type="button" className="button button-danger" onClick={() => void remove()} disabled={saving || removing}>
+            {removing ? "Suppression en cours…" : "Supprimer la page"}
           </button>
         </div>
       </form>

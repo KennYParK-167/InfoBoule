@@ -55,6 +55,7 @@ export function AdminArticleEditor() {
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
 
   const article = query.data?.article;
 
@@ -93,9 +94,11 @@ export function AdminArticleEditor() {
         tagIds,
       });
       queryClient.setQueryData(["admin-article", id], { article: response.article });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-articles"] }),
+        queryClient.invalidateQueries({ queryKey: ["articles"] }),
+      ]);
       notify(status === "published" ? "Article enregistré et publié." : "Article enregistré (brouillon).", "success");
-      void queryClient.invalidateQueries({ queryKey: ["admin-articles"] });
-      void queryClient.invalidateQueries({ queryKey: ["articles"] });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -105,13 +108,16 @@ export function AdminArticleEditor() {
 
   const remove = async () => {
     if (!window.confirm(`Supprimer définitivement l'article « ${article.title} » ?`)) return;
+    setRemoving(true);
     try {
       await apiDelete(`/admin/articles/${id}`);
+      await queryClient.invalidateQueries({ queryKey: ["admin-articles"] });
       notify("Article supprimé.", "success");
-      void queryClient.invalidateQueries({ queryKey: ["admin-articles"] });
       navigate("/admin/articles");
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -230,8 +236,8 @@ export function AdminArticleEditor() {
           <Link to="/admin/articles" className="button button-ghost">
             Retour aux articles
           </Link>
-          <button type="button" className="button button-danger" onClick={() => void remove()}>
-            Supprimer l'article
+          <button type="button" className="button button-danger" onClick={() => void remove()} disabled={saving || removing}>
+            {removing ? "Suppression en cours…" : "Supprimer l'article"}
           </button>
         </div>
       </form>

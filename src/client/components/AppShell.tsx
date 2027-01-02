@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../auth";
 import { useTheme } from "../lib/theme";
 import { apiGet } from "../lib/api";
+import { useApiActivity } from "../lib/apiActivity";
 import { Avatar } from "./ui";
 import {
   BellIcon,
@@ -51,6 +52,7 @@ function navClass({ isActive }: { isActive: boolean }): string {
 export function AppShell() {
   const { user, loading, logout } = useAuth();
   const { theme, toggle } = useTheme();
+  const activeRequests = useApiActivity();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -166,6 +168,10 @@ export function AppShell() {
       <a className="skip-link" href="#main-content">
         Aller au contenu principal
       </a>
+      <div
+        className={`api-progress${activeRequests > 0 ? " is-active" : ""}`}
+        aria-hidden="true"
+      />
 
       {drawerOpen && (
         <div className="drawer-overlay" aria-hidden="true" onClick={() => setDrawerOpen(false)} />

@@ -14,6 +14,43 @@ export class ApiError extends Error {
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 
+let activeRequests = 0;
+const activityListeners = new Set<() => void>();
+
+function emitActivity(): void {
+  for (const listener of activityListeners) listener();
+}
+
+function beginRequest(): void {
+  activeRequests += 1;
+  emitActivity();
+}
+
+function endRequest(): void {
+  activeRequests = Math.max(0, activeRequests - 1);
+  emitActivity();
+}
+
+export function subscribeApiActivity(listener: () => void): () => void {
+  activityListeners.add(listener);
+  return () => {
+    activityListeners.delete(listener);
+  };
+}
+
+export function getActiveApiRequests(): number {
+  return activeRequests;
+}
+
+async function tracked<T>(task: () => Promise<T>): Promise<T> {
+  beginRequest();
+  try {
+    return await task();
+  } finally {
+    endRequest();
+  }
+}
+
 function buildQuery(query?: Query): string {
   if (!query) return "";
   const params = new URLSearchParams();
@@ -63,33 +100,37 @@ export interface ApiRequestOptions {
   signal?: AbortSignal;
 }
 
-export async function apiGet<T>(path: string, query?: Query, options?: ApiRequestOptions): Promise<T> {
-  const response = await request(`/api${path}${buildQuery(query)}`, {
-    method: "GET",
-    credentials: "same-origin",
-    headers: { Accept: "application/json" },
-    signal: options?.signal,
+export function apiGet<T>(path: string, query?: Query, options?: ApiRequestOptions): Promise<T> {
+  return tracked(async () => {
+    const response = await request(`/api${path}${buildQuery(query)}`, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      signal: options?.signal,
+    });
+    return handle<T>(response);
   });
-  return handle<T>(response);
 }
 
-async function send<T>(
+function send<T>(
   method: string,
   path: string,
   body?: unknown,
   options?: ApiRequestOptions,
 ): Promise<T> {
-  const response = await request(`/api${path}`, {
-    method,
-    credentials: "same-origin",
-    headers: {
-      Accept: "application/json",
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: options?.signal,
+  return tracked(async () => {
+    const response = await request(`/api${path}`, {
+      method,
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: options?.signal,
+    });
+    return handle<T>(response);
   });
-  return handle<T>(response);
 }
 
 export function apiPost<T>(path: string, body?: unknown, options?: ApiRequestOptions): Promise<T> {
@@ -104,14 +145,16 @@ export function apiDelete<T>(path: string, body?: unknown, options?: ApiRequestO
   return send<T>("DELETE", path, body, options);
 }
 
-export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
-  const response = await request(`/api${path}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { Accept: "application/json" },
-    body: form,
+export function apiUpload<T>(path: string, form: FormData): Promise<T> {
+  return tracked(async () => {
+    const response = await request(`/api${path}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      body: form,
+    });
+    return handle<T>(response);
   });
-  return handle<T>(response);
 }
 
 export function errorMessage(error: unknown): string {

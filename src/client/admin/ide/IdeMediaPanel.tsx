@@ -5,6 +5,7 @@ import { validateMediaFile } from "@shared/media";
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiUpload, errorMessage } from "../../lib/api";
 import { formatBytes, formatDateTime } from "../../lib/format";
 import { useToast } from "../../lib/toast";
+import { cacheUploadedMedia } from "../../lib/mediaCache";
 import { Modal } from "../../components/ui";
 import {
   CheckIcon,
@@ -55,6 +56,8 @@ export function IdeMediaPanel({
     attempted: { name: string; altText: string; caption: string };
   } | null>(null);
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [replacingId, setReplacingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   const query = useInfiniteQuery({
     queryKey: ["admin-media", "ide", q, unusedOnly],
@@ -78,9 +81,11 @@ export function IdeMediaPanel({
   const mediaItems = query.data?.pages.flatMap((page) => page.media) ?? [];
   const totalMedia = query.data?.pages[0]?.total ?? mediaItems.length;
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["admin-media"] });
-    void queryClient.invalidateQueries({ queryKey: ["ide-tree"] });
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-media"] }),
+      queryClient.invalidateQueries({ queryKey: ["ide-tree"] }),
+    ]);
     onChanged();
   };
 
@@ -96,12 +101,13 @@ export function IdeMediaPanel({
     if (!window.confirm("Remplacer le fichier de ce média ? L'URL et les contenus qui le référencent resteront identiques.")) {
       return;
     }
+    setReplacingId(mediaId);
     try {
       const form = new FormData();
       form.append("file", file);
       await apiUpload(`/admin/media/${mediaId}/replace`, form);
+      await refresh();
       notify("Média remplacé.", "success");
-      refresh();
       setPreviewMedia(null);
       setEditMedia(null);
     } catch (err) {
@@ -111,6 +117,8 @@ export function IdeMediaPanel({
       } else {
         notify(errorMessage(err), "error");
       }
+    } finally {
+      setReplacingId(null);
     }
   };
 
@@ -125,12 +133,15 @@ export function IdeMediaPanel({
       return;
     }
     if (!window.confirm(`Supprimer définitivement « ${media.name} » ?`)) return;
+    setRemovingId(media.id);
     try {
       await apiDelete(`/admin/media/${media.id}`);
+      await refresh();
       notify("Média supprimé.", "success");
-      refresh();
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setRemovingId(null);
     }
   };
 
@@ -283,11 +294,16 @@ export function IdeMediaPanel({
                   <button
                     type="button"
                     className="ide-icon-button"
-                    title="Remplacer le fichier"
+                    title={replacingId === media.id ? "Remplacement en cours…" : "Remplacer le fichier"}
                     aria-label="Remplacer"
+                    disabled={replacingId === media.id || removingId === media.id}
                     onClick={() => triggerReplace(media)}
                   >
-                    <ImageIcon width={13} height={13} />
+                    {replacingId === media.id ? (
+                      <span className="spinner spinner-xs" aria-hidden="true" />
+                    ) : (
+                      <ImageIcon width={13} height={13} />
+                    )}
                   </button>
                   <button
                     type="button"
@@ -295,13 +311,19 @@ export function IdeMediaPanel({
                     title={
                       media.usageCount > 0
                         ? "Média référencé : suppression impossible"
-                        : "Supprimer"
+                        : removingId === media.id
+                          ? "Suppression en cours…"
+                          : "Supprimer"
                     }
                     aria-label="Supprimer"
-                    disabled={media.usageCount > 0}
+                    disabled={media.usageCount > 0 || removingId === media.id || replacingId === media.id}
                     onClick={() => void remove(media)}
                   >
-                    <TrashIcon width={13} height={13} />
+                    {removingId === media.id ? (
+                      <span className="spinner spinner-xs" aria-hidden="true" />
+                    ) : (
+                      <TrashIcon width={13} height={13} />
+                    )}
                   </button>
                 </div>
               </div>
@@ -340,9 +362,11 @@ export function IdeMediaPanel({
       <IdeMediaUploadModal
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
-        onDone={() => {
+        onDone={async (media) => {
+          cacheUploadedMedia(queryClient, media);
+          await refresh();
           setUploadOpen(false);
-          refresh();
+          notify("Média importé.", "success");
         }}
         onDuplicate={(details, attempted) => {
           setUploadOpen(false);
@@ -356,9 +380,9 @@ export function IdeMediaPanel({
         onInsert={(markdown) => {
           if (canInsert) onInsert(markdown);
         }}
-        onDone={() => {
+        onDone={async () => {
+          await refresh();
           setDuplicate(null);
-          refresh();
         }}
       />
 
@@ -387,11 +411,11 @@ export function IdeMediaPanel({
         <IdeMediaEditModal
           media={editMedia}
           onClose={() => setEditMedia(null)}
-          onSaved={(updated) => {
+          onSaved={async (updated) => {
+            await refresh();
             notify("Média mis à jour.", "success");
             setEditMedia(null);
             setPreviewMedia((current) => (current && current.id === updated.id ? updated : current));
-            refresh();
           }}
         />
       )}
@@ -403,7 +427,8 @@ export function IdeMediaPanel({
       {cleanupOpen && (
         <IdeMediaCleanupModal
           onClose={() => setCleanupOpen(false)}
-          onDone={(report) => {
+          onDone={async (report) => {
+            await refresh();
             setCleanupOpen(false);
             notify(
               `${report.deleted} média(s) orphelin(s) supprimé(s)${
@@ -411,7 +436,6 @@ export function IdeMediaPanel({
               }.`,
               "success",
             );
-            refresh();
           }}
         />
       )}
@@ -427,7 +451,7 @@ function IdeMediaUploadModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (media: AdminMediaItem) => Promise<void>;
   onDuplicate: (details: DuplicateDetails, attempted: { name: string; altText: string; caption: string }) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
@@ -464,9 +488,9 @@ function IdeMediaUploadModal({
       if (name.trim()) form.append("name", name.trim());
       if (altText.trim()) form.append("altText", altText.trim());
       if (caption.trim()) form.append("caption", caption.trim());
-      await apiUpload("/admin/media", form);
+      const response = await apiUpload<{ media: AdminMediaItem }>("/admin/media", form);
       reset();
-      onDone();
+      await onDone(response.media);
     } catch (err) {
       if (err instanceof ApiError && err.code === "duplicate_media") {
         const details = err.details as DuplicateDetails;
@@ -530,11 +554,11 @@ function IdeMediaUploadModal({
           </p>
         )}
         <div className="form-actions">
-          <button type="button" className="button button-ghost" onClick={onClose}>
+          <button type="button" className="button button-ghost" onClick={onClose} disabled={pending}>
             Annuler
           </button>
           <button type="submit" className="button button-primary" disabled={pending}>
-            {pending ? "Import…" : "Importer"}
+            {pending ? "Import en cours…" : "Importer"}
           </button>
         </div>
       </form>
@@ -551,7 +575,7 @@ function IdeDuplicateDialog({
   duplicate: { details: DuplicateDetails; attempted: { name: string; altText: string; caption: string } } | null;
   onClose: () => void;
   onInsert: (markdown: string) => void;
-  onDone: () => void;
+  onDone: () => Promise<void>;
 }) {
   const { notify } = useToast();
   const [name, setName] = useState("");
@@ -593,8 +617,8 @@ function IdeDuplicateDialog({
 
   const reuseAsIs = async () => {
     onInsert(mediaMarkdown(existing));
+    await onDone();
     notify(`Média existant « ${details.name} » réutilisé (aucun nouvel objet stocké).`, "success");
-    onDone();
   };
 
   const updateAndReuse = async () => {
@@ -607,8 +631,8 @@ function IdeDuplicateDialog({
         caption: caption.trim() || null,
       });
       onInsert(mediaMarkdown(response.media));
+      await onDone();
       notify("Métadonnées du média existant mises à jour et média réutilisé.", "success");
-      onDone();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -676,10 +700,10 @@ function IdeDuplicateDialog({
           </p>
         )}
         <div className="form-actions">
-          <button type="button" className="button button-ghost" onClick={onClose}>
+          <button type="button" className="button button-ghost" onClick={onClose} disabled={pending}>
             Annuler
           </button>
-          <button type="button" className="button" onClick={() => void reuseAsIs()}>
+          <button type="button" className="button" onClick={() => void reuseAsIs()} disabled={pending}>
             Réutiliser tel quel
           </button>
           <button
@@ -760,7 +784,7 @@ function IdeMediaEditModal({
 }: {
   media: AdminMediaItem;
   onClose: () => void;
-  onSaved: (media: AdminMediaItem) => void;
+  onSaved: (media: AdminMediaItem) => Promise<void>;
 }) {
   const [name, setName] = useState(media.name);
   const [altText, setAltText] = useState(media.altText ?? "");
@@ -782,7 +806,7 @@ function IdeMediaEditModal({
         altText: altText.trim() || null,
         caption: caption.trim() || null,
       });
-      onSaved(response.media);
+      await onSaved(response.media);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -821,11 +845,11 @@ function IdeMediaEditModal({
           </p>
         )}
         <div className="form-actions">
-          <button type="button" className="button button-ghost" onClick={onClose}>
+          <button type="button" className="button button-ghost" onClick={onClose} disabled={pending}>
             Annuler
           </button>
           <button type="submit" className="button button-primary" disabled={pending}>
-            {pending ? "Enregistrement…" : "Enregistrer"}
+            {pending ? "Enregistrement en cours…" : "Enregistrer"}
           </button>
         </div>
       </form>
@@ -883,7 +907,7 @@ function IdeMediaCleanupModal({
   onDone,
 }: {
   onClose: () => void;
-  onDone: (report: CleanupReport) => void;
+  onDone: (report: CleanupReport) => Promise<void>;
 }) {
   const [minAgeInput, setMinAgeInput] = useState("7");
   const [minAgeDays, setMinAgeDays] = useState(7);
@@ -945,7 +969,7 @@ function IdeMediaCleanupModal({
         confirm: "SUPPRIMER",
         minAgeDays,
       });
-      onDone(report);
+      await onDone(report);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -1039,7 +1063,7 @@ function IdeMediaCleanupModal({
             className="button button-danger"
             disabled={pending || selected.size === 0 || confirmText !== "SUPPRIMER"}
           >
-            {pending ? "Suppression…" : `Supprimer ${selected.size} média(s)`}
+            {pending ? "Suppression en cours…" : `Supprimer ${selected.size} média(s)`}
           </button>
         </div>
       </form>

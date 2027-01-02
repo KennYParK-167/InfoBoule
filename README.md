@@ -197,7 +197,12 @@ npm run deploy
   l'âge minimal (par défaut 7 jours), sélectionner les médias, saisir `SUPPRIMER`
   puis valider. Le serveur revérifie dans une transaction qu'aucun lien n'existe,
   supprime les lignes et les objets de stockage, et journalise l'opération ; les
-  médias devenus référencés entre-temps sont ignorés et signalés.
+  médias devenus référencés entre-temps sont ignorés et signalés. Les opérations
+  d'import, de remplacement, d'édition et de suppression attendent la
+  revalidation des listes avant de fermer leur modale ou d'afficher le toast de
+  succès ; le média importé est injecté immédiatement dans les caches compatibles
+  avec les filtres actifs. Une barre de progression globale signale toute requête
+  API en cours, et les boutons concernés affichent un état « en cours ».
 - **Ergonomie** : panneaux latéraux redimensionnables (souris, flèches clavier,
   double-clic), onglets au clavier, recherche d'arborescence et ouverture rapide,
   thèmes clair/sombre existants, aperçu Markdown identique au rendu public via

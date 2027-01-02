@@ -24,6 +24,7 @@ export function AdminPremium() {
   const [generated, setGenerated] = useState<GeneratedCode[]>([]);
   const [status, setStatus] = useState("");
   const [revokeReason, setRevokeReason] = useState<Record<string, string>>({});
+  const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const codesQuery = useQuery({
     queryKey: ["admin-premium-codes", status],
@@ -34,9 +35,12 @@ export function AdminPremium() {
     queryFn: () => apiGet<{ grants: Array<{ id: string; username: string; days: number; startsAt: string | null; endsAt: string | null; createdAt: string | null; codeHint: string | null }> }>("/admin/premium-grants"),
   });
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["admin-premium-codes"] });
-    void queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-premium-codes"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-premium-grants"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] }),
+    ]);
   };
 
   const generate = async (event: FormEvent) => {
@@ -46,8 +50,8 @@ export function AdminPremium() {
     try {
       const response = await apiPost<{ codes: GeneratedCode[] }>("/admin/premium-codes", { durationDays: duration, count });
       setGenerated(response.codes);
+      await refresh();
       notify(`${response.codes.length} code(s) généré(s). Copiez-les maintenant : ils ne seront plus affichés.`, "success");
-      refresh();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -57,12 +61,15 @@ export function AdminPremium() {
 
   const revoke = async (id: string) => {
     if (!window.confirm("Révoquer ce code ? Il ne pourra plus être activé.")) return;
+    setRevokingId(id);
     try {
       await apiPost(`/admin/premium-codes/${id}/revoke`, { reason: revokeReason[id]?.trim() || null });
+      await refresh();
       notify("Code révoqué.", "success");
-      refresh();
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setRevokingId(null);
     }
   };
 
@@ -106,7 +113,7 @@ export function AdminPremium() {
           {error && <p className="form-error" role="alert">{error}</p>}
           <div className="form-actions">
             <button type="submit" className="button button-primary" disabled={pending}>
-              {pending ? "Génération…" : "Générer"}
+              {pending ? "Génération en cours…" : "Générer"}
             </button>
           </div>
         </form>
@@ -186,7 +193,14 @@ export function AdminPremium() {
                             aria-label="Motif de révocation"
                             maxLength={300}
                           />
-                          <button type="button" className="button button-danger button-sm" onClick={() => void revoke(code.id)}>Révoquer</button>
+                          <button
+                            type="button"
+                            className="button button-danger button-sm"
+                            disabled={revokingId !== null}
+                            onClick={() => void revoke(code.id)}
+                          >
+                            {revokingId === code.id ? "Révocation…" : "Révoquer"}
+                          </button>
                         </div>
                       ) : code.revokeReason ? (
                         <span className="small muted">{code.revokeReason}</span>

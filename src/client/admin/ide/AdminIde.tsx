@@ -704,9 +704,7 @@ export function AdminIde() {
     queryClient.setQueryData(["ide-tree"], next);
   };
 
-  const invalidateTree = () => {
-    void queryClient.invalidateQueries({ queryKey: ["ide-tree"] });
-  };
+  const invalidateTree = () => queryClient.invalidateQueries({ queryKey: ["ide-tree"] });
 
   const patchTabApi = async (kind: IdeKind, id: string, body: Record<string, unknown>) => {
     if (kind === "page") {
@@ -838,7 +836,7 @@ export function AdminIde() {
       });
       updateTreeCache(tab.kind, tab.id, updated);
       updateRecentTitle(key, dataTitle(tab.kind, updated));
-      invalidateTree();
+      await invalidateTree();
       if (tab.kind === "page" || tab.kind === "article") {
         void queryClient.invalidateQueries({ queryKey: ["ide-revisions", tab.kind, tab.id] });
       }
@@ -1049,7 +1047,7 @@ export function AdminIde() {
   const handleCreated = async (kind: IdeKind, id: string) => {
     setCreateState({ open: false, kind: null });
     if (kind === "page" || kind === "article") {
-      invalidateTree();
+      void invalidateTree();
       openTab(kind, id);
     } else {
       await queryClient.refetchQueries({ queryKey: ["ide-tree"] });
@@ -1157,8 +1155,8 @@ export function AdminIde() {
         return { ...tab, title: title.trim(), data, saved };
       });
       setRenameState(null);
+      await invalidateTree();
       notify(`${KIND_LABELS[kind]} renommé${kind === "page" || kind === "article" ? "e" : ""}.`, "success");
-      invalidateTree();
     } catch (err) {
       setRenameError(errorMessage(err));
     } finally {
@@ -1233,8 +1231,8 @@ export function AdminIde() {
         };
       });
       setMoveState(null);
+      await invalidateTree();
       notify(`${KIND_LABELS[kind]} déplacé${kind === "documentation" ? "e" : ""}.`, "success");
-      invalidateTree();
     } catch (err) {
       setMoveError(errorMessage(err));
     } finally {
@@ -1248,14 +1246,9 @@ export function AdminIde() {
         type: kind,
         id,
       });
+      await invalidateTree();
       notify("Copie créée (brouillon).", "success");
-      if (response.type === "page" || response.type === "article") {
-        invalidateTree();
-        openTab(response.type, response.id);
-      } else {
-        await queryClient.refetchQueries({ queryKey: ["ide-tree"] });
-        openTab(response.type, response.id);
-      }
+      openTab(response.type, response.id);
     } catch (err) {
       notify(errorMessage(err), "error");
     }
@@ -1311,8 +1304,8 @@ export function AdminIde() {
         setSelected(null);
       }
       setDeleteState(null);
+      await invalidateTree();
       notify(`${KIND_LABELS[kind]} supprimé${kind === "page" || kind === "technology" ? "e" : ""}.`, "success");
-      invalidateTree();
     } catch (err) {
       setDeleteError(errorMessage(err));
     } finally {
@@ -1389,7 +1382,7 @@ export function AdminIde() {
       await apiPost("/admin/ide/reorder", { type, parentId, ids });
     } catch (err) {
       notify(errorMessage(err), "error");
-      invalidateTree();
+      void invalidateTree();
     }
   };
 
@@ -1443,7 +1436,7 @@ export function AdminIde() {
     }));
     updateTreeCache(type, detail.id, updated);
     updateRecentTitle(key, dataTitle(type, updated));
-    invalidateTree();
+    void invalidateTree();
   };
 
   // --- Raccourcis clavier ------------------------------------------------

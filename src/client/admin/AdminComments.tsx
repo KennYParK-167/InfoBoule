@@ -36,24 +36,30 @@ function CommentsPanel() {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
+  const [pending, setPending] = useState<{ id: string; next: "visible" | "hidden" | "deleted" } | null>(null);
 
   const query = useQuery({
     queryKey: ["admin-comments", status, q],
     queryFn: () => apiGet<{ comments: AdminCommentItem[] }>("/admin/comments", { status, q }),
   });
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["admin-comments"] });
-    void queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-comments"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] }),
+    ]);
   };
 
   const changeStatus = async (id: string, next: "visible" | "hidden" | "deleted") => {
+    setPending({ id, next });
     try {
       await apiPatch(`/admin/comments/${id}`, { status: next });
+      await refresh();
       notify("Statut du commentaire mis à jour.", "success");
-      refresh();
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setPending(null);
     }
   };
 
@@ -99,13 +105,19 @@ function CommentsPanel() {
               <p className="moderation-body">{comment.body}</p>
               <div className="button-row">
                 {comment.status !== "visible" && (
-                  <button type="button" className="button button-sm" onClick={() => void changeStatus(comment.id, "visible")}>Rendre visible</button>
+                  <button type="button" className="button button-sm" disabled={pending !== null} onClick={() => void changeStatus(comment.id, "visible")}>
+                    {pending?.id === comment.id && pending.next === "visible" ? "Mise à jour…" : "Rendre visible"}
+                  </button>
                 )}
                 {comment.status !== "hidden" && (
-                  <button type="button" className="button button-sm" onClick={() => void changeStatus(comment.id, "hidden")}>Masquer</button>
+                  <button type="button" className="button button-sm" disabled={pending !== null} onClick={() => void changeStatus(comment.id, "hidden")}>
+                    {pending?.id === comment.id && pending.next === "hidden" ? "Mise à jour…" : "Masquer"}
+                  </button>
                 )}
                 {comment.status !== "deleted" && (
-                  <button type="button" className="button button-danger button-sm" onClick={() => { if (window.confirm("Supprimer ce commentaire ?")) void changeStatus(comment.id, "deleted"); }}>Supprimer</button>
+                  <button type="button" className="button button-danger button-sm" disabled={pending !== null} onClick={() => { if (window.confirm("Supprimer ce commentaire ?")) void changeStatus(comment.id, "deleted"); }}>
+                    {pending?.id === comment.id && pending.next === "deleted" ? "Suppression…" : "Supprimer"}
+                  </button>
                 )}
               </div>
             </li>
@@ -121,25 +133,31 @@ function ReportsPanel() {
   const { notify } = useToast();
   const [status, setStatus] = useState("");
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [pending, setPending] = useState<{ id: string; next: "resolved" | "dismissed" } | null>(null);
 
   const query = useQuery({
     queryKey: ["admin-reports", status],
     queryFn: () => apiGet<{ reports: AdminReportItem[] }>("/admin/reports", { status }),
   });
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["admin-reports"] });
-    void queryClient.invalidateQueries({ queryKey: ["admin-comments"] });
-    void queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-reports"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-comments"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] }),
+    ]);
   };
 
   const resolve = async (id: string, next: "resolved" | "dismissed") => {
+    setPending({ id, next });
     try {
       await apiPatch(`/admin/reports/${id}`, { status: next, note: notes[id]?.trim() || null });
+      await refresh();
       notify("Signalement traité.", "success");
-      refresh();
     } catch (err) {
       notify(errorMessage(err), "error");
+    } finally {
+      setPending(null);
     }
   };
 
@@ -181,8 +199,12 @@ function ReportsPanel() {
                     />
                   </label>
                   <div className="button-row">
-                    <button type="button" className="button button-primary button-sm" onClick={() => void resolve(report.id, "resolved")}>Marquer résolu</button>
-                    <button type="button" className="button button-ghost button-sm" onClick={() => void resolve(report.id, "dismissed")}>Rejeter</button>
+                    <button type="button" className="button button-primary button-sm" disabled={pending !== null} onClick={() => void resolve(report.id, "resolved")}>
+                      {pending?.id === report.id && pending.next === "resolved" ? "Traitement…" : "Marquer résolu"}
+                    </button>
+                    <button type="button" className="button button-ghost button-sm" disabled={pending !== null} onClick={() => void resolve(report.id, "dismissed")}>
+                      {pending?.id === report.id && pending.next === "dismissed" ? "Traitement…" : "Rejeter"}
+                    </button>
                   </div>
                 </div>
               ) : (
